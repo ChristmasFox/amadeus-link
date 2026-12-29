@@ -142,7 +142,6 @@ def comparison(labels, owner):
     active = f'last_over_time(ibm5100_reachable{ibm}[30s]) == 1'
     games = json.loads((ROOT / "ibm5100/games.json").read_text())
     titles = {k: v["title"] for k, v in games.items()}
-    titles.update({"0": "未检测到游戏", "-1": "暂无上报"})
 
     def metric(device, field, instant):
         if device is None:
@@ -159,33 +158,92 @@ def comparison(labels, owner):
             value = f'avg_over_time({source}[20s])'
         return f'max({value})'
 
-    fields = [("FPS", "present_fps", "fps"), ("1% Low", "present_low_fps", "fps"),
-              ("CPU 负载", "cpu_busy_percent", "percent"), ("GPU 负载", "gpu_busy_percent", "percent"),
-              ("CPU 温度", "cpu_temperature_celsius", "celsius"), ("GPU 温度", "gpu_temperature_celsius", "celsius")]
-    for i, (device, name) in enumerate(members):
-        x, y = 8*(i%3), 16*(i//3)
-        panel(name + " · 当前游戏", [("{{title}}" if device else name, "game_id")], "none", x, y, 8, True)
-        item = PANELS[-1]
+    fields = [("CPU 负载", "cpu_busy_percent", "percent"), ("GPU 负载", "gpu_busy_percent", "percent"),
+              ("CPU 温度", "cpu_temperature_celsius", "celsius"), ("GPU 温度", "gpu_temperature_celsius", "celsius"),
+              ("FPS", "present_fps", "fps"), ("1% Low", "present_low_fps", "fps")]
+    columns = ["成员", "当前游戏", "状态", *[title for title, _, _ in fields]]
+    height = 3 + len(members)
+    rows = []
+    for device, name in members:
         if device:
-            expr = 'max by(title) (' + game_expr.replace("$device", device) + ')'
-            item["options"]["textMode"] = "name"
+            latest = game_expr.replace("$device", device)
+            state = f'max by(title) ({latest}) >bool 0'
         else:
-            expr = f'(max(last_over_time(ibm5100_game_id{ibm}[30s]) and on() ({active})) or on() (max({active}) * 0) or on() vector(-1))'
-            item["fieldConfig"]["defaults"]["mappings"] = mapping(titles)
-        item["targets"][0]["expr"] = expr
-        item["fieldConfig"]["defaults"]["color"]["fixedColor"] = palette[i%len(palette)]
-        for j, (title, key, unit) in enumerate(fields):
-            panel(name + " · " + title, [(name, key)], unit, x+4*(j%2), y+4+4*(j//2), 4, True)
-            PANELS[-1]["targets"][0]["expr"] = metric(device, key, True)
-            PANELS[-1]["fieldConfig"]["defaults"]["color"]["fixedColor"] = palette[i%len(palette)]
-    for j, (title, key, unit) in enumerate(fields):
-        panel(title + " · 成员对比", [(name, key) for _, name in members], unit,
-              12*(j%2), 16*((len(members)+2)//3)+8*(j//2), 12)
+            # Resolve only known catalog entries. Never publish a raw process or app ID.
+            game = f'max(last_over_time(ibm5100_game_id{ibm}[30s]) and on() ({active}))'
+            known = [f'label_set((g == {int(k)}) * 0 + 1, "title", {json.dumps(v, ensure_ascii=False)})'
+                     for k, v in titles.items() if int(k) > 0]
+            state = (f'WITH (g = {game}) (' + ' or on() '.join(known) +
+                     f' or on() label_set(max({active}),"title","未检测到游戏")'
+                     ' or on() label_set(vector(0),"title","暂无上报"))')
+        readings = [f'label_set(({metric(device, key, True)} or on() vector(-1)), "metric", "{title}")'
+                    for title, key, _ in fields]
+        readings.append('label_set(max(s), "metric", "状态")')
+        rows.append(f'(WITH (s = ({state})) label_set(((' + ' or '.join(readings) +
+                    ') * on() group_left(title) (s * 0 + 1)), "member", ' +
+                    json.dumps(name, ensure_ascii=False) + '))')
+
+    def style(column, **props):
+        return {"matcher": {"id": "byName", "options": column},
+                "properties": [{"id": key, "value": value} for key, value in props.items()]}
+
+    def colored(values):
+        return [{"type": "value", "options": {
+            key: {"text": text, "color": color} for key, (text, color) in values.items()}}]
+
+    muted = "#8893A3"
+    text_cell = {"custom.cellOptions": {"type": "color-text"}}
+    overrides = [
+        style("成员", mappings=colored({name: (name, palette[i % len(palette)])
+                                        for i, (_, name) in enumerate(members)}),
+              **text_cell, **{"custom.width": 118, "custom.align": "left"}),
+        style("当前游戏", mappings=colored({"暂无上报": ("—", muted), "未检测到游戏": ("未检测到游戏", muted)}),
+              **text_cell, **{"custom.align": "left", "custom.width": 230}),
+        style("状态", mappings=colored({"0": ("●  暂无上报", muted), "1": ("●  在线", "#56D9B2")}),
+              **text_cell, **{"custom.width": 116}),
+    ]
+    for title, _, unit in fields:
+        overrides.append(style(title, unit=unit if unit != "fps" else "none",
+                               decimals=0 if unit == "fps" else 1,
+                               mappings=colored({"-1": ("—", muted)}), **text_cell))
+    PANELS.append(dict(
+        id=1, title="实时概览", type="table", datasource=DS,
+        gridPos=dict(x=0, y=0, w=24, h=height),
+        targets=[dict(refId="A", expr=" or ".join(rows), instant=True, range=False,
+                      format="time_series", datasource=DS, legendFormat="{{metric}}")],
+        transformations=[
+            {"id": "labelsToFields", "options": {"mode": "columns", "valueLabel": "metric"}},
+            {"id": "merge", "options": {}},
+            {"id": "sortBy", "options": {"sort": [{"field": "member", "desc": False}]}},
+            {"id": "organize", "options": {"excludeByName": {"Time": True},
+             "renameByName": {"member": "成员", "title": "当前游戏"},
+             "indexByName": {v: i for i, v in enumerate(["member", "title", *columns[2:]])}}}],
+        options={"showHeader": True, "cellHeight": "md", "footer": {"show": False}},
+        fieldConfig={"defaults": {"noValue": "—", "custom": {"align": "center"},
+                                  "color": {"mode": "fixed", "fixedColor": "#DCE3EB"}},
+                     "overrides": overrides}))
+    charts = [*fields[:2], ("内存占用", "memory_used_bytes", "percent"),
+              ("温度 · GPU 实线 / CPU 虚线", "gpu_temperature_celsius", "celsius"), *fields[4:]]
+    for j, (title, key, unit) in enumerate(charts):
+        series = [(name, key) for _, name in members]
+        if unit == "celsius":
+            series = [(f"{name} · {chip}", f"{chip.lower()}_temperature_celsius")
+                      for chip in ("GPU", "CPU") for _, name in members]
+        panel(title, series, unit, 12*(j%2), height+8*(j//2), 12)
         item = PANELS[-1]
-        for i, (device, name) in enumerate(members):
-            item["targets"][i]["expr"] = metric(device, key, False)
-            item["fieldConfig"]["overrides"].append({"matcher": {"id": "byName", "options": name},
-                "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": palette[i%len(palette)]}}]})
+        defaults = item["fieldConfig"]["defaults"]
+        defaults["noValue"] = "—"
+        defaults["custom"].update(lineWidth=2, fillOpacity=12, gradientMode="opacity")
+        for i, (label, field) in enumerate(series):
+            member = i % len(members)
+            device = members[member][0]
+            expr = metric(device, field, False)
+            if field == "memory_used_bytes":
+                expr = f'100 * {expr} / ({metric(device, "memory_total_bytes", False)} > 0)'
+            item["targets"][i]["expr"] = expr
+            line = {"custom.lineStyle": {"fill": "dash", "dash": [5, 4]}} if i >= len(members) else {}
+            item["fieldConfig"]["overrides"].append(style(
+                label, color={"mode": "fixed", "fixedColor": palette[member % len(palette)]}, **line))
     board["panels"] = sorted(PANELS, key=lambda a: (a["gridPos"]["y"], a["gridPos"]["x"]))
     return board
 

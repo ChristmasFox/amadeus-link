@@ -43,8 +43,17 @@ class DashboardTest(unittest.TestCase):
         admin = module["admin"](labels)
         self.assertNotEqual(public["uid"], admin["uid"])
         self.assertFalse(public["templating"]["list"])
-        self.assertEqual(len(public["panels"]), 27)
+        self.assertEqual(len(public["panels"]), 7)
         self.assertEqual(len(admin["panels"]), 30)
+        summary, *charts = public["panels"]
+        self.assertEqual(summary["type"], "table")
+        self.assertEqual(summary["fieldConfig"]["defaults"]["noValue"], "—")
+        self.assertEqual(summary["transformations"][0]["options"]["valueLabel"], "metric")
+        self.assertEqual([chart["title"] for chart in charts[:3]], ["CPU 负载", "GPU 负载", "内存占用"])
+        self.assertEqual(len(charts[3]["targets"]), 6)
+        self.assertEqual([chart["title"] for chart in charts[-2:]], ["FPS", "1% Low"])
+        for member in ("Owner", *labels.values()):
+            self.assertIn(f'"member", "{member}"', summary["targets"][0]["expr"])
         for p in public["panels"]:
             for target in p["targets"]:
                 expr = target["expr"]
