@@ -72,6 +72,7 @@ fn rust_to_python_with_disposable_http_listeners() {
     ]);
     client.push(&metrics, true).unwrap();
     let sample = client.group("query", json!({}));
+    assert_eq!(sample["collectorVersion"], env!("CARGO_PKG_VERSION"));
     assert_eq!(sample["metrics"], json!(metrics));
     assert_eq!(sample["gameTitle"], "PUBG · 绝地求生");
     assert_eq!(client.group("revoke", json!({}))["state"], "unbound");

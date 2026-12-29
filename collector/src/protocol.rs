@@ -51,7 +51,7 @@ pub trait Transport {
         Ok(())
     }
     fn push(&self, metrics: &Metrics, history: bool) -> Result<()> {
-        if self.call("push", json!({"metrics":metrics,"history":history}))? != State::Bound {
+        if self.call("push", json!({"metrics":metrics,"history":history,"collectorVersion":env!("CARGO_PKG_VERSION")}))? != State::Bound {
             return Err(Error::other("unbound"));
         }
         Ok(())
@@ -128,7 +128,7 @@ mod tests {
             if accept {
                 flow.push((
                     "push",
-                    json!({"metrics":{"cpu_busy_percent":20.0},"history":true}),
+                    json!({"metrics":{"cpu_busy_percent":20.0},"history":true,"collectorVersion":env!("CARGO_PKG_VERSION")}),
                     bound,
                 ));
             }

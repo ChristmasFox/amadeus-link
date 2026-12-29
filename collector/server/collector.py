@@ -110,6 +110,10 @@ class Store:
                 device TEXT PRIMARY KEY REFERENCES devices(device) ON DELETE CASCADE,
                 alias TEXT UNIQUE NOT NULL)""")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS collector_versions (
+                device TEXT PRIMARY KEY REFERENCES devices(device) ON DELETE CASCADE,
+                version TEXT NOT NULL, reported INTEGER NOT NULL)""")
+
     def steam(self, value):
         if not 1_000_000_000 < value < 1_010_000_000 or int(value) != value:
             return None
@@ -144,13 +148,23 @@ class Store:
     def public(self, db, path, body, device, now):
         row = db.execute("SELECT * FROM devices WHERE device=?", (device,)).fetchone()
         if path == "/v1/push":
-            if set(body) - {"metrics", "history"} or "metrics" not in body or type(body.get("history", False)) is not bool:
+            if set(body) - {"metrics", "history", "collectorVersion"} or "metrics" not in body or type(body.get("history", False)) is not bool:
                 raise Failure()
             if not row or row["code"] is not None:
                 raise Failure(409, "not_bound")
             if row["reported"] == now:
                 raise Failure(429, "rate_limit")
             metrics = metrics_json(body["metrics"], self.games, self.steam)
+            if "collectorVersion" in body:
+                version = body["collectorVersion"]
+                if not isinstance(version, str) or not re.fullmatch(
+                        r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}", version):
+                    raise Failure()
+                db.execute("""INSERT INTO collector_versions VALUES(?,?,?)
+                              ON CONFLICT(device) DO UPDATE SET version=excluded.version, reported=excluded.reported""",
+                           (device, version, now))
+            else:
+                db.execute("DELETE FROM collector_versions WHERE device=?", (device,))
             db.execute("UPDATE devices SET metrics=?, reported=? WHERE device=?", (metrics, now, device))
             if body.get("history") is True:
                 db.execute("INSERT INTO aliases VALUES(?,?) ON CONFLICT(device) DO NOTHING",
@@ -204,16 +218,23 @@ class Store:
             raise Failure(404, "code_unavailable")
         if set(body) != {"personId"}:
             raise Failure()
+        metadata = {}
+        if row and row["code"] is None and path in ("/internal/device", "/internal/query"):
+            version = db.execute("SELECT version, reported FROM collector_versions WHERE device=?",
+                                 (row["device"],)).fetchone()
+            if version:
+                metadata = {"collectorVersion": version[0], "versionAgeSeconds": max(0, now - version[1])}
         if path == "/internal/device":
             if not row or row["code"] is not None:
                 return {"state": "unbound"}
             alias = db.execute("SELECT alias FROM aliases WHERE device=?", (row["device"],)).fetchone()
             return {"state": "bound", "historyAlias": alias[0] if alias else None,
-                    "metrics": sorted(LIMITS)}
+                    "metrics": sorted(LIMITS), **metadata}
         if path == "/internal/revoke":
             db.execute("DELETE FROM devices WHERE person=?", (person,))
             return {"state": "unbound"}
         result = status(row)
+        result.update(metadata)
         if row and row["metrics"]:
             result.update(metrics=json.loads(row["metrics"]), ageSeconds=max(0, now - row["reported"]))
             gid = result["metrics"].get("game_id", 0)

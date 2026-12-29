@@ -65,6 +65,27 @@ class TestCollector(unittest.TestCase):
         self.assertEqual(self.post("/v1/confirm", {"challenge": claim["challenge"], "accept": True}),
                          {"state": "bound"})
 
+    def test_version_optional_expires_separately_and_unbind_clears_it(self):
+        self.bind()
+        data = {"metrics": {"cpu_busy_percent": 10}}
+        for value in (None, 7, "1.0", "01.2.3", "1.2.3 extra", "1.2.3\n"):
+            self.post("/v1/push", dict(data, collectorVersion=value), 400)
+        self.post("/v1/push", dict(data, collectorVersion="0.1.7"))
+        self.assertEqual(self.post("/v1/status"), {"state": "bound"})
+        self.now += SAMPLE_SECONDS + 1
+        for path in ("/internal/device", "/internal/query"):
+            result = self.post(path, self.me)
+            self.assertEqual(result["collectorVersion"], "0.1.7")
+            self.assertEqual(result["versionAgeSeconds"], SAMPLE_SECONDS + 1)
+        self.assertNotIn("metrics", result)
+        self.post("/v1/push", data)
+        self.assertNotIn("collectorVersion", self.post("/internal/query", self.me))
+        self.now += 2
+        self.post("/v1/push", dict(data, collectorVersion="1.2.3"))
+        self.post("/v1/reset")
+        self.bind()
+        self.assertNotIn("collectorVersion", self.post("/internal/device", self.me))
+
     def test_steam_catalog(self):
         import sqlite3
         self.bind()

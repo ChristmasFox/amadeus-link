@@ -42,3 +42,5 @@ VPS 上的 Caddy 复用 HTTPS 443。将两个 frpc 片段分别合入 Lab 和 VP
 Compose 的 history 容器只挂载队列和代码，使用 ano_internal 访问 VictoriaMetrics 的导入接口，限制为 0.25 核、48 MiB，不发布端口。持久化使用已有的 VictoriaMetrics 数据卷和 90 天保留策略。用 docker compose ps 和队列表 samples 的条数检查积压。回滚时先停止 history，再恢复备份的 compose.yaml 和接收器并重建，保留数据目录。
 
 `POST /internal/device` 按 Lab 验证的 personId 返回绑定状态、指标目录和当前绑定的历史代号。仅内部使用。待确认设备按未绑定处理，禁止把代号或验证信息转给聊天模型。
+
+0.1.7 起 /v1/push 可附带 collectorVersion（三段数字）。接收端以设备为单位保留最后报告的版本和时间，内部 query、device 返回 collectorVersion 与 versionAgeSeconds。版本信息独立于性能样本有效期，解绑或无版本客户端再次上报时清除，不进入历史队列。版本由客户端自报。
