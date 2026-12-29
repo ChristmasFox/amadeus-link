@@ -1,6 +1,6 @@
 [package]
 name = "amadeus-collector"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 
 [lib]
@@ -10,6 +10,7 @@ crate-type = ["rlib", "cdylib"]
 personal = ["windows-sys/Win32_Graphics_Gdi"]
 
 [target.'cfg(windows)'.dependencies]
+winreg = "0.56"
 windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects",
     "Win32_Security", "Win32_System_Diagnostics_Etw", "Win32_System_Time", "Win32_System_RemoteDesktop",
@@ -21,7 +22,7 @@ csv = "1.4"
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std"] }
 serde_json = "1"
 sha2 = "0.10"
-steamlocate = "2.1.1"
+keyvalues-parser = "0.2.4"
 
 [profile.release]
 strip = true

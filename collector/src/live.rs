@@ -326,10 +326,19 @@ mod desktop {
         }
         pub fn sample(&mut self, out: &mut Metrics) {
             let current = foreground(|pid, name, _| {
-                identify(pid, name).or_else(|| self.steam.game(pid).map(|id| Game { pid, id }))
+                identify(pid, name).or_else(|| {
+                    self.steam
+                        .game(pid)
+                        .or_else(|| self.steam.running_image(name))
+                        .map(|id| Game { pid, id })
+                })
             });
             if let Some(game) = current {
                 out.insert("game_id", game.id.into());
+                out.insert("game_foreground", 1.);
+            } else if let Some(id) = self.steam.running() {
+                out.insert("game_id", id.into());
+                out.insert("game_foreground", 0.);
             }
             if current != self.focus {
                 self.focus = current;

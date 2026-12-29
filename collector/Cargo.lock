@@ -4,14 +4,15 @@ version = 4
 
 [[package]]
 name = "amadeus-collector"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "csv",
  "ed25519-dalek",
+ "keyvalues-parser",
  "serde_json",
  "sha2",
- "steamlocate",
  "windows-sys",
+ "winreg",
 ]
 
 [[package]]
@@ -68,21 +69,6 @@ checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
 dependencies = [
  "libc",
 ]
-
-[[package]]
-name = "crc"
-version = "3.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5eb8a2a1cd12ab0d987a5d5e825195d372001a4094a0376319d5a0ad71c1ba0d"
-dependencies = [
- "crc-catalog",
-]
-
-[[package]]
-name = "crc-catalog"
-version = "2.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 
 [[package]]
 name = "crypto-common"
@@ -232,17 +218,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eded51a3b2cdcdc173e23683fd49f72e8151160b279f80c0378f7661a2ae10b7"
 dependencies = [
  "pest",
- "serde_core",
-]
-
-[[package]]
-name = "keyvalues-serde"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fff212d2f9b588884a1334844de9901809e00e41b720ed4a7555eacbff234383"
-dependencies = [
- "keyvalues-parser",
- "serde_core",
 ]
 
 [[package]]
@@ -444,20 +419,6 @@ dependencies = [
  "libc",
  "psm",
  "windows-sys",
-]
-
-[[package]]
-name = "steamlocate"
-version = "2.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1ad4e054e19e854821d66d67a38493220f2b75361fbe6c6e04bddd228d0e771"
-dependencies = [
- "crc",
- "keyvalues-parser",
- "keyvalues-serde",
- "serde",
- "serde_derive",
- "winreg",
 ]
 
 [[package]]

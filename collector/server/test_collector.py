@@ -99,6 +99,12 @@ class TestCollector(unittest.TestCase):
         self.post("/v1/push", {"metrics": {"game_id": 1000000123, "present_fps": 97}})
         self.assertEqual(self.post("/internal/query", self.me)["gameTitle"], "Test Game")
 
+        self.now += 2
+        self.post("/v1/push", {"metrics": {"game_id": 1000000123, "game_foreground": 0}})
+        result = self.post("/internal/query", self.me)
+        self.assertIn("未确认在前台", result["gameTitle"])
+        self.assertNotIn("present_fps", result["metrics"])
+
     def test_device_directory_is_private_and_hides_claims(self):
         _, claim = self.claim()
         self.post("/internal/device", self.me, 404, server=self.public)

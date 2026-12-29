@@ -31,7 +31,7 @@ LIMITS = {
     "network_errors_total": 2**65, "network_discards_total": 2**65,
     "present_frame_time_ms": 60000, "present_frame_p99_ms": 60000,
     "present_low_fps": 100000, "present_fps": 100000,
-    "game_id": 2**31,
+    "game_id": 2**31, "game_foreground": 1,
 }
 
 
@@ -240,6 +240,8 @@ class Store:
             gid = result["metrics"].get("game_id", 0)
             game = self.titles.get(gid) or self.steam(gid)
             if game:
+                if result["metrics"].get("game_foreground") == 0:
+                    game = game[:100] + "（Steam 运行中，未确认在前台）"
                 result["gameTitle"] = game
         return result
 
