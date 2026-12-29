@@ -1,0 +1,25 @@
+name: Windows collector permission checks
+on:
+  push:
+    paths:
+      - 'collector/installer/access/**'
+      - '.github/workflows/collector-access.yml'
+permissions:
+  contents: read
+jobs:
+  access:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify protected staging, group ownership and service configuration
+        shell: pwsh
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP 'access-check'
+          New-Item -ItemType Directory -Path "$d/bundle" | Out-Null
+          Copy-Item ibm5100/go.mod,ibm5100/go.sum,collector/installer/access/*.go $d
+          Set-Content "$d/bundle/fixture.txt" 'test'
+          Set-Location $d
+          go test -v -count=1 .
