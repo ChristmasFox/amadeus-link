@@ -1,5 +1,7 @@
 """Render a dashboard for the existing game PC Grafana folder and VictoriaMetrics source."""
+import argparse
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +41,21 @@ def panel(title, fields, unit, x, y, width, instant=False, mappings=None):
                        targets=targets, fieldConfig=dict(defaults=defaults, overrides=[]), options=options))
 
 
-def build():
+def device_variable(labels):
+    query = VARIABLE
+    options = []
+    for value, name in labels.items():
+        if not re.fullmatch(r"PC-[a-f0-9]{12}", value) or not isinstance(name, str) or not name.strip() or not name.isprintable():
+            raise ValueError("Invalid display mapping")
+        options.append({"text": name, "value": value})
+    if options:
+        query = query.replace('}', ',instance!~"' + '|'.join(labels) + '"}')
+    return dict(name="device", label="电脑", type="query", datasource=DS, query=query, definition=query,
+                refresh=2, multi=False, includeAll=False, sort=1, regex="/^PC-[a-f0-9]{12}$/",
+                staticOptions=options, allowCustomValue=False)
+
+
+def build(labels=None):
     PANELS.clear()
     games = {k: {"text": g["title"]} for k, g in GAMES.items()}
     panel("距上报时间 · 24 小时内", [("样本年龄", "reported_seconds")], "s", 0, 0, 5, True)
@@ -61,12 +77,13 @@ def build():
     ]):
         panel(title, fields, unit, i%2*12, 4+i//2*8, 12)
     return dict(uid="group-gaming-pcs", title="群友 · 游戏电脑", schemaVersion=39, editable=False,
-                description="按设备代号选择。仅展示开启历史的设备。顶部性能为最近 30 秒的读数，缺测不代表关机。下方按时间区间取平均，保留策略为 90 天。",
+                description="按显示名或设备代号选择。仅展示开启历史的设备。顶部性能为最近 30 秒的读数，缺测不代表关机。下方按时间区间取平均，保留策略为 90 天。",
                 timezone="browser", refresh="10s", time={"from": "now-1h", "to": "now"}, graphTooltip=1,
-                templating={"list": [dict(name="device", label="电脑", type="query", datasource=DS,
-                    query=VARIABLE, definition=VARIABLE, refresh=2, multi=False, includeAll=False,
-                    sort=1, regex="/^PC-[a-f0-9]{12}$/")]}, panels=PANELS)
+                templating={"list": [device_variable(labels or {})]}, panels=PANELS)
 
 
 if __name__ == "__main__":
-    print(json.dumps(build(), ensure_ascii=False, indent=2))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--labels", type=Path, help="Private JSON mapping of device IDs to display names")
+    args = parser.parse_args()
+    print(json.dumps(build(json.loads(args.labels.read_text()) if args.labels else None), ensure_ascii=False, indent=2))

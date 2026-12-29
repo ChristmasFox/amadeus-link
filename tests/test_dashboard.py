@@ -16,3 +16,12 @@ class DashboardTest(unittest.TestCase):
                 selector = target["expr"].split("gamepc_")[1]
                 self.assertIn(selector.split("{")[0], {*limits, "reported_seconds"})
                 self.assertIn('{job="group_pc",instance="$device"}', selector)
+
+    def test_named_devices_keep_original_ids_and_dynamic_discovery(self):
+        variable = runpy.run_path(str(ROOT / "grafana/dashboard.py"))["device_variable"]
+        key = "PC-123456789abc"
+        v = variable({key: "Example"})
+        self.assertIn('instance!~"' + key + '"', v["query"])
+        self.assertEqual(v["staticOptions"], [{"text": "Example", "value": key}])
+        with self.assertRaises(ValueError):
+            variable({"any.*": "Example"})
