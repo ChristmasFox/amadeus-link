@@ -59,6 +59,24 @@ pub mod helper {
             });
             Ok(Self { process, latest })
         }
+        pub fn diagnose(&mut self, out: &mut Metrics) -> usize {
+            self.sample(out);
+            if out.contains_key("cpu_temperature_celsius") {
+                return 0;
+            }
+            if !matches!(self.process.try_wait(), Ok(None)) {
+                return 2;
+            }
+            if self.latest.lock().unwrap().0.elapsed() > Duration::from_secs(6) {
+                return 3;
+            }
+            let key = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+            match key.open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO") {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 4,
+                Err(_) => 5,
+                Ok(_) => 6,
+            }
+        }
         pub fn sample(&self, out: &mut Metrics) {
             let (time, values) = &*self.latest.lock().unwrap();
             if time.elapsed() <= Duration::from_secs(6) {

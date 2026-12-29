@@ -63,20 +63,30 @@ fn rust_to_python_with_disposable_http_listeners() {
         )),
         expected: RefCell::default(),
     };
-    assert_eq!(client.status().unwrap(), State::Unbound);
-    assert!(pair(&client, &client).unwrap());
-    let metrics = Metrics::from([
-        ("cpu_busy_percent", 42.),
-        ("game_id", 1.),
-        ("present_fps", 135.),
-    ]);
-    client.push(&metrics, true).unwrap();
-    let sample = client.group("query", json!({}));
-    assert_eq!(sample["collectorVersion"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(sample["metrics"], json!(metrics));
-    assert_eq!(sample["gameTitle"], "PUBG · 绝地求生");
-    assert_eq!(client.group("revoke", json!({}))["state"], "unbound");
-    assert_eq!(client.status().unwrap(), State::Unbound);
+    use amadeus_collector::diagnostic::Diagnostic;
+    for diagnostic in [Diagnostic::new("ok"), Diagnostic::exited(Some(6), true)] {
+        assert_eq!(client.status().unwrap(), State::Unbound);
+        assert!(pair(&client, &client).unwrap());
+        let mut metrics = Metrics::from([
+            ("cpu_busy_percent", 42.),
+            ("game_id", 1.),
+            ("present_fps", 135.),
+        ]);
+        if diagnostic.status != "ok" {
+            metrics.remove("present_fps");
+        }
+        client.push(&metrics, true, diagnostic).unwrap();
+        let sample = client.group("query", json!({}));
+        assert_eq!(sample["collectorVersion"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(sample["fpsDiagnostic"], diagnostic.json());
+        if diagnostic.status == "etw_denied" {
+            assert_eq!(sample["fpsReason"], "ETW 跟踪会话访问被拒绝");
+        }
+        assert_eq!(sample["metrics"], json!(metrics));
+        assert_eq!(sample["gameTitle"], "PUBG · 绝地求生");
+        assert_eq!(client.group("revoke", json!({}))["state"], "unbound");
+        assert_eq!(client.status().unwrap(), State::Unbound);
+    }
     drop(client);
     assert!(child.wait().unwrap().success());
 }

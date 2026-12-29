@@ -91,7 +91,7 @@ pub extern "system" fn collector_poll() -> u32 {
         return 0;
     };
     metrics.clear();
-    u32::from(monitor.sample(metrics))
+    u32::from(monitor.sample(metrics).is_ok())
 }
 
 #[unsafe(no_mangle)]

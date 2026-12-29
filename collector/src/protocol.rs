@@ -50,8 +50,19 @@ pub trait Transport {
         }
         Ok(())
     }
-    fn push(&self, metrics: &Metrics, history: bool) -> Result<()> {
-        if self.call("push", json!({"metrics":metrics,"history":history,"collectorVersion":env!("CARGO_PKG_VERSION")}))? != State::Bound {
+    fn push(
+        &self,
+        metrics: &Metrics,
+        history: bool,
+        fps: amadeus_collector::diagnostic::Diagnostic,
+    ) -> Result<()> {
+        let payload = json!({
+            "metrics": metrics,
+            "history": history,
+            "fpsDiagnostic": fps.json(),
+            "collectorVersion": env!("CARGO_PKG_VERSION")
+        });
+        if self.call("push", payload)? != State::Bound {
             return Err(Error::other("unbound"));
         }
         Ok(())
@@ -128,7 +139,7 @@ mod tests {
             if accept {
                 flow.push((
                     "push",
-                    json!({"metrics":{"cpu_busy_percent":20.0},"history":true,"collectorVersion":env!("CARGO_PKG_VERSION")}),
+                    json!({"metrics":{"cpu_busy_percent":20.0},"history":true,"fpsDiagnostic":{"status":"idle"},"collectorVersion":env!("CARGO_PKG_VERSION")}),
                     bound,
                 ));
             }
@@ -137,8 +148,12 @@ mod tests {
             let result = pair(&fake, &fake).unwrap();
             assert_eq!(result, accept);
             if result {
-                fake.push(&Metrics::from([("cpu_busy_percent", 20.)]), true)
-                    .unwrap();
+                fake.push(
+                    &Metrics::from([("cpu_busy_percent", 20.)]),
+                    true,
+                    amadeus_collector::diagnostic::Diagnostic::new("idle"),
+                )
+                .unwrap();
             }
             fake.reset().unwrap();
             assert!(fake.0.borrow().is_empty())

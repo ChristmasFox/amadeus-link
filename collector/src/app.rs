@@ -17,11 +17,76 @@ use std::{
 };
 use windows_sys::Win32::{System::Threading::CREATE_NO_WINDOW, UI::WindowsAndMessaging::*};
 
+const TITLE: &str = concat!("Amadeus Collector · 群友版 ", env!("CARGO_PKG_VERSION"));
+const UPDATE: i32 = 1010;
+
+unsafe extern "system" fn dialog_proc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    w: usize,
+    l: isize,
+) -> isize {
+    match msg {
+        WM_INITDIALOG => unsafe {
+            let title: Vec<_> = TITLE.encode_utf16().chain([0]).collect();
+            SetWindowTextW(hwnd, title.as_ptr());
+            SetDlgItemTextW(hwnd, 1011, l as *const u16);
+        },
+        WM_COMMAND if matches!(w as i32, IDYES | IDNO | IDCANCEL | UPDATE) => unsafe {
+            EndDialog(hwnd, w as isize);
+        },
+        WM_CLOSE => unsafe {
+            EndDialog(hwnd, IDCANCEL as isize);
+        },
+        _ => return 0,
+    }
+    1
+}
+
+fn manage(text: &str) -> Result<i32> {
+    let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
+    // The modal call keeps the UTF-16 buffer alive until WM_INITDIALOG copies it.
+    let choice = unsafe {
+        DialogBoxParamW(
+            windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()),
+            101usize as *const u16,
+            std::ptr::null_mut(),
+            Some(dialog_proc),
+            wide.as_ptr() as isize,
+        )
+    };
+    if choice == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(choice as i32)
+}
+
+fn check_update(dir: &Path) {
+    use crate::update::{Outcome, attempt};
+    let outcome = attempt(dir, |number| {
+        message(
+            &format!(
+                "发现新版本 {number}，现在下载并安装吗？安装期间采集会短暂停止，绑定和历史设置将保留。"
+            ),
+            MB_YESNO | MB_DEFBUTTON2,
+        ) == IDYES
+    });
+    match outcome {
+        Ok(Outcome::Current) => {
+            message("没有可用的新版本。", MB_OK);
+        }
+        Ok(Outcome::Cancelled | Outcome::Started) => {}
+        Err(_) => {
+            message(
+                "无法完成更新。请检查网络，或在其他更新结束后重试。",
+                MB_OK | MB_ICONWARNING,
+            );
+        }
+    }
+}
+
 fn message(text: &str, style: u32) -> i32 {
-    let title: Vec<u16> = concat!("Amadeus Collector · 群友版 ", env!("CARGO_PKG_VERSION"))
-        .encode_utf16()
-        .chain([0])
-        .collect();
+    let title: Vec<u16> = TITLE.encode_utf16().chain([0]).collect();
     let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
     unsafe { MessageBoxW(std::ptr::null_mut(), wide.as_ptr(), title.as_ptr(), style) }
 }
@@ -45,7 +110,7 @@ impl Dialog for Pairing {
     }
 }
 
-fn lock(path: &Path) -> Result<File> {
+pub(crate) fn lock(path: &Path) -> Result<File> {
     let file = File::options()
         .create(true)
         .truncate(false)
@@ -97,6 +162,8 @@ fn background(dir: &Path, path: &Path) -> Result<()> {
     }
     let api = Client::new(&identity::load(path)?)?;
     crate::update::schedule(dir);
+    let mut usage = crate::health::process::Usage::new();
+    let mut session = crate::health::Session::default();
     let mut retry = 5;
     loop {
         match api.status() {
@@ -112,21 +179,80 @@ fn background(dir: &Path, path: &Path) -> Result<()> {
         }
         let mut hardware = Sampler::new();
         let mut game = Capture::new();
-        let helper = Helper::start().ok();
+        let mut helper = Helper::start().ok();
+        let mut restart = Instant::now() + Duration::from_secs(60);
         hardware.read();
         let mut due = Instant::now();
         while wait(dir, 2) {
             let mut metrics = hardware.read();
-            game.sample(&mut metrics);
-            if let Some(sensors) = &helper {
-                sensors.sample(&mut metrics)
+            let fps = game.sample(&mut metrics);
+            let cpu = helper.as_mut().map_or(1, |s| s.diagnose(&mut metrics));
+            if matches!(cpu, 1..=3) && Instant::now() >= restart {
+                drop(helper.take());
+                helper = Helper::start().ok();
+                restart = Instant::now() + Duration::from_secs(60);
             }
+            let uptime = usage.sample(&mut metrics);
+            session.sample(uptime, &mut metrics);
+            let update = crate::update::status(dir);
+            metrics.insert("cpu_sensor_status", cpu as f64);
+            metrics.insert("update_status", update as f64);
             if Instant::now() >= due && metrics.contains_key("cpu_busy_percent") {
                 if api
-                    .push(&metrics, dir.join("history-v1").is_file())
+                    .push(&metrics, dir.join("history-v1").is_file(), fps)
                     .is_err()
                 {
                     break;
+                }
+                let fps_label = match fps.status {
+                    "ok" => "正常",
+                    "idle" => "未检测到游戏",
+                    "background" => "游戏未确认在前台",
+                    "starting" | "waiting_frames" => "等待帧数据",
+                    "etw_denied" => "ETW 访问被拒绝",
+                    "etw_failed" => "ETW 会话失败",
+                    "no_valid_frames" => "未收到有效帧",
+                    "frames_stalled" => "帧数据中断",
+                    _ => "采集异常",
+                };
+                let cpu_label = [
+                    "正常",
+                    "组件启动失败",
+                    "组件已退出",
+                    "组件超时",
+                    "未检测到 PawnIO",
+                    "注册表不可读",
+                    "未读到温度",
+                ][cpu];
+                let update_label = [
+                    "等待检查",
+                    "检查中",
+                    "已是最新版",
+                    "检查失败",
+                    "校验失败",
+                    "下载中",
+                    "下载失败",
+                    "写入失败",
+                    "安装启动失败",
+                    "已取消",
+                    "已更新",
+                    "安装中",
+                    "未确认安装成功",
+                    "已关闭自动更新",
+                ][update];
+                let gpu = if metrics.contains_key("gpu_temperature_celsius") {
+                    "正常"
+                } else {
+                    "暂无读数"
+                };
+                let summary = format!(
+                    "帧率　{fps_label}　　更新　{update_label}\r\nCPU 温度　{cpu_label}　　GPU 温度　{gpu}"
+                );
+                let snapshot = dir.join("last-status");
+                if fs::read_to_string(&snapshot).ok().as_ref() != Some(&summary)
+                    || !fresh(&snapshot)
+                {
+                    let _ = fs::write(snapshot, summary);
                 }
                 retry = 5;
                 due = Instant::now() + Duration::from_secs(5);
@@ -151,7 +277,15 @@ fn set_history(dir: &Path, enabled: bool) -> Result<()> {
     Ok(())
 }
 
-const NOTICE: &str = "历史记录开启后，采集指标（含游戏编号与帧率）按随机设备代号保存约 90 天，管理员可在 Grafana 查看。关闭后只保留最近一份读数，最长 10 分钟。已保存的历史到期清理。";
+const NOTICE: &str = "历史记录开启后，采集指标（含游戏编号与帧率）按随机设备代号保存约 90 天，管理员可在 Grafana 查看。共享链接可展示游戏和性能。关闭后只保留最近一份读数，最长 10 分钟。已保存的历史到期清理。";
+
+fn fresh(path: &Path) -> bool {
+    path.metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() <= 15)
+}
 
 fn run(mode: &str) -> Result<()> {
     let dir = identity::directory()?;
@@ -185,16 +319,36 @@ fn run(mode: &str) -> Result<()> {
             return Ok(());
         }
     }
+    if status.is_err() && mode == "--manage" && path.is_file() {
+        if message(
+            "连接采集服务失败，暂时无法确认绑定状态。要检查安装包更新吗？",
+            MB_YESNO | MB_DEFBUTTON2,
+        ) == IDYES
+        {
+            drop(_manager);
+            check_update(&dir);
+        }
+        return Ok(());
+    }
     if status? == State::Bound {
         start(&dir)?;
         let enabled = dir.join("history-v1").is_file();
         let state = if enabled { "已开启" } else { "已关闭" };
-        match message(
-            &format!(
-                "已绑定，历史记录{state}。{NOTICE}\n\n是　更改历史记录设置\n否　进入解绑确认\n取消　保持当前设置"
-            ),
-            MB_YESNOCANCEL | MB_DEFBUTTON3,
-        ) {
+        let snapshot = dir.join("last-status");
+        let health = if fresh(&snapshot) {
+            fs::read_to_string(snapshot).ok()
+        } else {
+            None
+        }
+        .unwrap_or_else(|| "等待后台上报".into());
+        match manage(&format!(
+            "已连接 · 已绑定 · 历史记录{state}。\r\n{health}\r\n\r\n{NOTICE}"
+        ))? {
+            UPDATE => {
+                // The installer invokes --stop, which takes manage.lock itself.
+                drop(_manager);
+                check_update(&dir);
+            }
             IDYES => {
                 let choice = message(
                     &format!(

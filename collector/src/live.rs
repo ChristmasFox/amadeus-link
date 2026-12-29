@@ -91,7 +91,11 @@ pub use desktop::Capture;
 #[cfg(windows)]
 mod desktop {
     use super::{Game, identify};
-    use crate::{Metrics, frames};
+    use crate::{
+        Metrics,
+        diagnostic::{Diagnostic, trace_denied},
+        frames,
+    };
     use std::{
         io::{self, Error},
         os::windows::{
@@ -201,42 +205,93 @@ mod desktop {
         session: String,
         child: Child,
         _job: OwnedHandle,
-        reader: Option<JoinHandle<()>>,
-        data: Arc<Mutex<(frames::Window, Instant)>>,
+        reader: Option<JoinHandle<io::Result<()>>>,
+        stderr: Option<JoinHandle<bool>>,
+        data: Arc<Mutex<(frames::Window, Instant, bool)>>,
     }
     #[cfg(feature = "personal")]
     mod personal {
         include!("personal.rs");
     }
     impl Monitor {
-        fn sample(&mut self, out: &mut Metrics) -> bool {
+        fn sample(&mut self, out: &mut Metrics) -> Result<Diagnostic, Diagnostic> {
+            let failure = Diagnostic::new("reader_failed");
+            if let Some(exit) = self
+                .child
+                .try_wait()
+                .map_err(|_| Diagnostic::new("poll_failed"))?
+            {
+                let denied = self
+                    .stderr
+                    .take()
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or(false);
+                if !exit.success() {
+                    return Err(Diagnostic::exited(exit.code(), denied));
+                }
+                self.check_reader()?;
+                return Err(Diagnostic::exited(exit.code(), denied));
+            }
             if self
                 .reader
                 .as_ref()
-                .is_some_and(|reader| !reader.is_finished())
-                && matches!(self.child.try_wait(), Ok(None))
-                && let Ok(data) = self.data.lock()
+                .is_some_and(|reader| reader.is_finished())
             {
-                out.extend(data.0.report(data.1.elapsed().as_secs_f64()));
-                return true;
+                self.check_reader()?;
+                return Err(Diagnostic::new("stream_closed"));
             }
-            false
+            let data = self.data.lock().map_err(|_| failure)?;
+            let age = data.1.elapsed().as_secs_f64();
+            if age >= 45. {
+                return Err(Diagnostic::sampling(false, age, data.2));
+            }
+            out.extend(data.0.report(age));
+            Ok(Diagnostic::sampling(
+                out.contains_key("present_fps"),
+                age,
+                data.2,
+            ))
         }
-        fn start(pid: u32) -> io::Result<Self> {
+
+        fn check_reader(&mut self) -> Result<(), Diagnostic> {
+            let failure = Diagnostic::new("reader_failed");
+            match self
+                .reader
+                .take()
+                .ok_or(failure)?
+                .join()
+                .map_err(|_| failure)?
+            {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                    Err(Diagnostic::new("stream_closed"))
+                }
+                Err(e)
+                    if e.kind() == io::ErrorKind::InvalidData
+                        || e.get_ref().is_some_and(|err| err.is::<csv::Error>()) =>
+                {
+                    Err(Diagnostic::new("csv_invalid"))
+                }
+                Err(_) => Err(failure),
+            }
+        }
+        fn start(pid: u32) -> Result<Self, Diagnostic> {
             let mut login = 0;
             if unsafe { ProcessIdToSessionId(std::process::id(), &mut login) } == 0 || login == 0 {
-                return Err(Error::other("no desktop session"));
+                return Err(Diagnostic::new("no_desktop"));
             }
             let session = format!("AmadeusCollector_Rust_Frames_{login}");
-            let path = std::env::current_exe()?.with_file_name("PresentMon.exe");
+            let path = std::env::current_exe()
+                .map_err(Diagnostic::launch)?
+                .with_file_name("PresentMon.exe");
             Self::spawn(pid, session, path)
         }
-        fn spawn(pid: u32, session: String, path: std::path::PathBuf) -> io::Result<Self> {
-            let job = kill_on_close()?;
+        fn spawn(pid: u32, session: String, path: std::path::PathBuf) -> Result<Self, Diagnostic> {
+            let job = kill_on_close().map_err(|_| Diagnostic::new("job_failed"))?;
             let child = Command::new(&path)
                 .current_dir(
                     path.parent()
-                        .ok_or_else(|| Error::other("missing directory"))?,
+                        .ok_or_else(|| Diagnostic::new("launch_failed"))?,
                 )
                 .args([
                     "--session_name",
@@ -254,15 +309,21 @@ mod desktop {
                 ])
                 .creation_flags(CREATE_NO_WINDOW)
                 .stdin(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .stdout(Stdio::piped())
-                .spawn()?;
+                .spawn()
+                .map_err(Diagnostic::launch)?;
             let mut monitor = Self {
                 session,
                 child,
                 _job: job,
                 reader: None,
-                data: Arc::new(Mutex::new((frames::Window::default(), Instant::now()))),
+                stderr: None,
+                data: Arc::new(Mutex::new((
+                    frames::Window::default(),
+                    Instant::now(),
+                    false,
+                ))),
             };
             if unsafe {
                 AssignProcessToJobObject(
@@ -271,23 +332,31 @@ mod desktop {
                 )
             } == 0
             {
-                return Err(Error::last_os_error());
+                return Err(Diagnostic::new("job_failed"));
             }
-            let stdout = monitor
-                .child
-                .stdout
-                .take()
-                .ok_or_else(|| Error::other("missing pipe"))?;
+            let reader_error = Diagnostic::new("reader_failed");
+            let stderr = monitor.child.stderr.take().ok_or(reader_error)?;
+            monitor.stderr = Some(
+                thread::Builder::new()
+                    .spawn(move || trace_denied(stderr))
+                    .map_err(|_| reader_error)?,
+            );
+            let stdout = monitor.child.stdout.take().ok_or(reader_error)?;
             let data = Arc::clone(&monitor.data);
-            monitor.reader = Some(thread::Builder::new().spawn(move || {
-                let _ = frames::read_frames(stdout, pid, |chain, time, ms| {
-                    if let Ok(mut state) = data.lock()
-                        && state.0.push(chain, time, ms)
-                    {
-                        state.1 = Instant::now();
-                    }
-                });
-            })?);
+            monitor.reader = Some(
+                thread::Builder::new()
+                    .spawn(move || {
+                        frames::read_frames(stdout, pid, |chain, time, ms| {
+                            if let Ok(mut state) = data.lock()
+                                && state.0.push(chain, time, ms)
+                            {
+                                state.1 = Instant::now();
+                                state.2 = true;
+                            }
+                        })
+                    })
+                    .map_err(|_| reader_error)?,
+            );
             Ok(monitor)
         }
     }
@@ -298,6 +367,9 @@ mod desktop {
                 let _ = self.child.kill();
             }
             let _ = self.child.wait();
+            if let Some(stderr) = self.stderr.take() {
+                let _ = stderr.join();
+            }
             if let Some(reader) = self.reader.take() {
                 let _ = reader.join();
             }
@@ -309,6 +381,7 @@ mod desktop {
         steam: crate::steam::windows::Cache,
         monitor: Option<Monitor>,
         retry: Instant,
+        last: Diagnostic,
     }
     impl Default for Capture {
         fn default() -> Self {
@@ -322,9 +395,10 @@ mod desktop {
                 steam: Default::default(),
                 monitor: None,
                 retry: Instant::now(),
+                last: Diagnostic::new("idle"),
             }
         }
-        pub fn sample(&mut self, out: &mut Metrics) {
+        pub fn sample(&mut self, out: &mut Metrics) -> Diagnostic {
             let current = foreground(|pid, name, _| {
                 identify(pid, name).or_else(|| {
                     self.steam
@@ -344,19 +418,35 @@ mod desktop {
                 self.focus = current;
                 self.monitor = None;
                 self.retry = Instant::now();
-                return;
+                if current.is_some() {
+                    return Diagnostic::new("starting");
+                }
             }
-            let Some(game) = current else { return };
+            let Some(game) = current else {
+                return Diagnostic::new(if out.contains_key("game_id") {
+                    "background"
+                } else {
+                    "idle"
+                });
+            };
             if let Some(monitor) = self.monitor.as_mut() {
-                if monitor.sample(out) {
-                    return;
+                match monitor.sample(out) {
+                    Ok(status) => return status,
+                    Err(reason) => self.last = reason,
                 }
                 self.monitor = None;
                 self.retry = Instant::now() + Duration::from_secs(15);
             } else if Instant::now() >= self.retry {
-                self.monitor = Monitor::start(game.pid).ok();
+                match Monitor::start(game.pid) {
+                    Ok(monitor) => {
+                        self.monitor = Some(monitor);
+                        return Diagnostic::new("starting");
+                    }
+                    Err(reason) => self.last = reason,
+                }
                 self.retry = Instant::now() + Duration::from_secs(15);
             }
+            self.last
         }
     }
 }

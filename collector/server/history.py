@@ -28,6 +28,17 @@ def encode(rows):
         values = json.loads(raw)
         if not isinstance(values, dict) or not values:
             raise ValueError("invalid metrics")
+        version = values.pop("_version", None)
+        fps = values.pop("_fps", None)
+        if version is not None:
+            if not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){2}", version):
+                raise ValueError("invalid version")
+            lines.append(f'gamepc_version_info{{job="group_pc",instance="PC-{alias}",title="{version}"}} {stamp} {stamp*1000}\n')
+        if fps is not None:
+            if not isinstance(fps, str) or fps not in API["FPS_STATUS"]:
+                raise ValueError("invalid diagnostic")
+            label = json.dumps(API["FPS_STATUS"][fps], ensure_ascii=False)
+            lines.append(f'gamepc_fps_info{{job="group_pc",instance="PC-{alias}",title={label}}} {stamp} {stamp*1000}\n')
         for name, n in values.items():
             if name not in LIMITS or type(n) not in (int, float) or not 0 <= n <= LIMITS[name]:
                 raise ValueError("invalid metric")

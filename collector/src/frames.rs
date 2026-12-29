@@ -142,7 +142,12 @@ pub(crate) fn read_frames(
         header
             .iter()
             .position(|s| s.eq_ignore_ascii_case(name))
-            .ok_or_else(|| Error::other("missing PresentMon v1 column"))
+            .ok_or_else(|| {
+                Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "missing PresentMon v1 column",
+                )
+            })
     };
     let process = col("ProcessID")?;
     let chain = col("SwapChainAddress")?;

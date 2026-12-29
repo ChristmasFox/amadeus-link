@@ -86,6 +86,59 @@ class TestCollector(unittest.TestCase):
         self.bind()
         self.assertNotIn("collectorVersion", self.post("/internal/device", self.me))
 
+    def test_fps_reason_is_private_bounded_and_tracks_only_current_sample(self):
+        self.bind()
+        data = {"metrics": {"cpu_busy_percent": 10}}
+        denial = {"status": "etw_denied", "code": 6}
+        for bad in (None, [], {}, {"status": []}, {"status": "arbitrary text"},
+                    dict(denial, log="private"), dict(denial, code=True),
+                    dict(denial, code=-1), dict(denial, code=2**32), dict(denial, code="6")):
+            self.post("/v1/push", dict(data, fpsDiagnostic=bad), 400)
+        self.post("/v1/push", dict(data, fpsDiagnostic=denial))
+        self.assertEqual(self.post("/v1/status"), {"state": "bound"})
+        self.now += 5
+        for path in ("/internal/device", "/internal/query"):
+            result = self.post(path, self.me)
+            self.assertEqual(result["fpsDiagnostic"], denial)
+            self.assertEqual(result["fpsAgeSeconds"], 5)
+            self.assertIn("被拒绝", result["fpsReason"])
+        self.post("/v1/push", dict(data, fpsDiagnostic={"status": "ok"}))
+        self.assertEqual(self.post("/internal/query", self.me)["fpsDiagnostic"], {"status": "ok"})
+        self.now += 2
+        self.post("/v1/push", data)
+        self.assertNotIn("fpsDiagnostic", self.post("/internal/query", self.me))
+        self.now += 2
+        self.post("/v1/push", dict(data, fpsDiagnostic=denial))
+        self.now += SAMPLE_SECONDS + 1
+        self.assertNotIn("fpsDiagnostic", self.post("/internal/device", self.me))
+        self.post("/v1/push", dict(data, fpsDiagnostic=denial))
+        self.post("/v1/reset")
+        self.bind()
+        self.assertNotIn("fpsDiagnostic", self.post("/internal/query", self.me))
+
+    def test_health_and_session(self):
+        import history
+        import sqlite3
+        from contextlib import closing
+        self.bind()
+        for invalid in (-1, 99, 2.5):
+            self.post("/v1/push", {"metrics": {"cpu_sensor_status": invalid}}, 400)
+        self.post("/v1/push", {"history": True, "collectorVersion": "0.1.9",
+            "fpsDiagnostic": {"status": "etw_denied", "code": 6},
+            "metrics": {"cpu_sensor_status": 4., "update_status": 2., "collector_cpu_percent": 0.2,
+                        "session_seconds": 70, "session_avg_fps": 100}})
+        current = self.post("/internal/query", self.me)
+        self.assertIn("PawnIO", current["cpuReason"])
+        self.assertEqual(current["updateReason"], "已是最新版")
+        payload = []
+        with closing(sqlite3.connect(self.store.outbox)) as db:
+            history.drain(db, payload.append)
+        self.assertIn('title="0.1.9"', payload[0].decode())
+        self.assertIn("ETW 跟踪会话访问被拒绝", payload[0].decode())
+        for field in ("_version", "_fps"):
+            with self.assertRaises(ValueError):
+                history.encode([(1, "f"*12, 1, json.dumps({field: "private text"}))])
+
     def test_steam_catalog(self):
         import sqlite3
         self.bind()

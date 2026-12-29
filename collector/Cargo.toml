@@ -1,6 +1,6 @@
 [package]
 name = "amadeus-collector"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2024"
 
 [lib]
@@ -15,7 +15,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects",
     "Win32_Security", "Win32_System_Diagnostics_Etw", "Win32_System_Time", "Win32_System_RemoteDesktop",
     "Win32_Security_Cryptography", "Win32_Networking_WinHttp", "Win32_Storage_FileSystem",
-    "Wdk_Graphics_Direct3D", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
+    "Wdk_Graphics_Direct3D", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
 
 [dependencies]
 csv = "1.4"

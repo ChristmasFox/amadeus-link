@@ -20,7 +20,18 @@ PRIVATE = {"/internal/device", "/internal/claim", "/internal/query", "/internal/
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 CATALOG = Path(__file__).resolve().parent.parent.parent / "ibm5100" / "games.json"
 
+CPU_STATUS = ("正常", "温度组件启动失败", "温度组件已退出", "温度组件超时",
+              "未检测到 PawnIO", "无法读取 PawnIO 注册信息", "检测到 PawnIO 但无温度读数")
+UPDATE_STATUS = ("等待检查", "检查中", "已是最新版", "检查失败", "签名或文件校验失败",
+                 "下载中", "下载失败", "安装文件写入失败", "安装程序启动失败", "已取消",
+                 "已运行目标版本", "安装中", "未确认安装成功", "已关闭自动更新")
+STATUS_LIMITS = {"cpu_sensor_status": len(CPU_STATUS)-1, "update_status": len(UPDATE_STATUS)-1}
 LIMITS = {
+    **STATUS_LIMITS,
+    "collector_cpu_percent": 100, "collector_working_set_bytes": 2**42,
+    "collector_uptime_seconds": 2**40, "session_seconds": 2**40,
+    "session_avg_fps": 100000, "session_avg_low_fps": 100000,
+    "session_cpu_peak_celsius": 150, "session_gpu_peak_celsius": 150,
     "cpu_busy_percent": 100, "cpu_busiest_percent": 100,
     "cpu_temperature_celsius": 150, "cpu_power_watts": 3000,
     "gpu_busy_percent": 100, "gpu_temperature_celsius": 150,
@@ -50,6 +61,32 @@ class Failure(Exception):
         self.status, self.error = status, error
 
 
+FPS_STATUS = {
+    "idle": "未检测到游戏", "background": "未确认游戏在前台", "starting": "正在启动采集",
+    "waiting_frames": "等待足够的帧样本", "ok": "帧率采集正常",
+    "no_desktop": "无法获取桌面会话", "job_failed": "无法创建或关联进程作业",
+    "executable_missing": "找不到 PresentMon 或启动目录", "launch_denied": "启动 PresentMon 被拒绝",
+    "launch_failed": "无法启动 PresentMon", "initialization_failed": "PresentMon 初始化或参数检查失败",
+    "window_setup_failed": "PresentMon 消息窗口或热键初始化失败",
+    "etw_denied": "ETW 跟踪会话访问被拒绝", "etw_failed": "ETW 跟踪会话启动失败",
+    "process_exited": "PresentMon 已退出", "poll_failed": "无法读取 PresentMon 进程状态",
+    "stream_closed": "帧数据流已关闭", "csv_invalid": "帧数据格式不兼容",
+    "reader_failed": "帧数据读取失败", "no_valid_frames": "启动后 10 秒未收到有效帧",
+    "frames_stalled": "已连续 10 秒未收到有效帧",
+}
+
+
+def fps_diagnostic(value):
+    if not isinstance(value, dict) or set(value) - {"status", "code"}:
+        raise Failure()
+    status = value.get("status")
+    if not isinstance(status, str) or status not in FPS_STATUS:
+        raise Failure()
+    if "code" in value and (type(value["code"]) is not int or not 0 <= value["code"] <= 0xffffffff):
+        raise Failure()
+    return json.dumps(value, separators=(",", ":"))
+
+
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
@@ -67,6 +104,8 @@ def metrics_json(metrics, games, steam=None):
         raise Failure()
     for key, value in metrics.items():
         if key not in LIMITS or type(value) not in (float, int) or not 0 <= value <= LIMITS[key]:
+            raise Failure()
+        if key in STATUS_LIMITS and int(value) != value:
             raise Failure()
         if key == "game_id" and value not in games and not (steam and steam(value)):
             raise Failure()
@@ -124,6 +163,10 @@ class Store:
                 device TEXT PRIMARY KEY REFERENCES devices(device) ON DELETE CASCADE,
                 version TEXT NOT NULL, reported INTEGER NOT NULL)""")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS fps_diagnostics (
+                device TEXT PRIMARY KEY REFERENCES devices(device) ON DELETE CASCADE,
+                diagnostic TEXT NOT NULL)""")
+
     def steam(self, value):
         return steam_title(value, Path(self.path).resolve().with_name("steam.sqlite"))
 
@@ -141,6 +184,7 @@ class Store:
             db.execute("DELETE FROM devices WHERE expires <= ?", (now,))
             db.execute("UPDATE devices SET metrics=NULL, reported=NULL WHERE reported < ?",
                        (now - SAMPLE_SECONDS,))
+            db.execute("DELETE FROM fps_diagnostics WHERE device IN (SELECT device FROM devices WHERE reported IS NULL)")
             if path is None:
                 return
             if path in PRIVATE:
@@ -150,13 +194,19 @@ class Store:
     def public(self, db, path, body, device, now):
         row = db.execute("SELECT * FROM devices WHERE device=?", (device,)).fetchone()
         if path == "/v1/push":
-            if set(body) - {"metrics", "history", "collectorVersion"} or "metrics" not in body or type(body.get("history", False)) is not bool:
+            if set(body) - {"metrics", "history", "collectorVersion", "fpsDiagnostic"} or "metrics" not in body or type(body.get("history", False)) is not bool:
                 raise Failure()
             if not row or row["code"] is not None:
                 raise Failure(409, "not_bound")
             if row["reported"] == now:
                 raise Failure(429, "rate_limit")
             metrics = metrics_json(body["metrics"], self.games, self.steam)
+            if "fpsDiagnostic" in body:
+                db.execute("""INSERT INTO fps_diagnostics VALUES(?,?)
+                              ON CONFLICT(device) DO UPDATE SET diagnostic=excluded.diagnostic""",
+                           (device, fps_diagnostic(body["fpsDiagnostic"])))
+            else:
+                db.execute("DELETE FROM fps_diagnostics WHERE device=?", (device,))
             if "collectorVersion" in body:
                 version = body["collectorVersion"]
                 if not isinstance(version, str) or not re.fullmatch(
@@ -172,8 +222,13 @@ class Store:
                 db.execute("INSERT INTO aliases VALUES(?,?) ON CONFLICT(device) DO NOTHING",
                            (device, secrets.token_hex(6)))
                 alias = db.execute("SELECT alias FROM aliases WHERE device=?", (device,)).fetchone()[0]
+                history_values = dict(body["metrics"])
+                if "collectorVersion" in body:
+                    history_values["_version"] = body["collectorVersion"]
+                if "fpsDiagnostic" in body:
+                    history_values["_fps"] = body["fpsDiagnostic"]["status"]
                 db.execute("INSERT INTO outbox.samples(alias,reported,metrics) VALUES(?,?,?)",
-                           (alias, now, metrics))
+                           (alias, now, json.dumps(history_values)))
                 # Bound disk usage during an extended database outage.
                 db.execute("DELETE FROM outbox.samples WHERE seq <= last_insert_rowid() - 50000")
             return {"state": "bound"}
@@ -226,6 +281,11 @@ class Store:
                                  (row["device"],)).fetchone()
             if version:
                 metadata = {"collectorVersion": version[0], "versionAgeSeconds": max(0, now - version[1])}
+            fps = db.execute("SELECT diagnostic FROM fps_diagnostics WHERE device=?", (row["device"],)).fetchone()
+            if fps:
+                diagnostic = json.loads(fps[0])
+                metadata.update(fpsDiagnostic=diagnostic, fpsReason=FPS_STATUS[diagnostic["status"]],
+                                fpsAgeSeconds=max(0, now - row["reported"]))
         if path == "/internal/device":
             if not row or row["code"] is not None:
                 return {"state": "unbound"}
@@ -239,6 +299,10 @@ class Store:
         result.update(metadata)
         if row and row["metrics"]:
             result.update(metrics=json.loads(row["metrics"]), ageSeconds=max(0, now - row["reported"]))
+            for field, key, labels in (("cpu_sensor_status", "cpuReason", CPU_STATUS),
+                                       ("update_status", "updateReason", UPDATE_STATUS)):
+                if field in result["metrics"]:
+                    result[key] = labels[int(result["metrics"][field])]
             gid = result["metrics"].get("game_id", 0)
             game = self.titles.get(gid) or self.steam(gid)
             if game:

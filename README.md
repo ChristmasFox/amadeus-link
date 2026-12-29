@@ -24,9 +24,9 @@ Windows x64 个人版和群友版的维护仓库。两版使用 [Cargo.toml](col
 (cd collector/server && python3 -B -m unittest)
 (cd ibm5100 && go test -race ./... && GOOS=windows GOARCH=amd64 go vet ./...)
 python3 -B -m unittest discover -s tests
-python3 grafana/dashboard.py > /tmp/group-pcs.json
+python3 grafana/dashboard.py > /tmp/labmen-collector-health.json
 ```
 
-Grafana 由原有的 IBM-5100 文件提供程序加载 group-pcs.json。部署前确认组织仅有管理员，禁用匿名访问，核对既有数据源和 90 天保留策略。设备选择器显示所选时段内有历史样本的随机代号。切勿开放此数据源给群友，设备筛选器不提供鉴权。重新绑定会换代号。客户端只读查询仍按发言人隔离。
+Grafana 使用两个独立的仪表板。登录版 labmen-collector-health.json 支持设备选择、版本、诊断、游戏统计和主进程资源读数。用 --labels 指定仓库外的设备代号与显示名映射，其他设备由数据源发现。
 
-Grafana 面板生成时可传入 --labels <仓库外的 JSON 文件>，按设备代号指定显示名称，未命名设备仍由数据源发现。
+公开对比页 group-pcs.json 必须额外指定 --public-owner 和单独审核的 --labels 映射，只包含个人电脑与明确选定的设备。公开页固定查询范围并聚合去除设备标签，不依赖模板变量。设备重新绑定后须重新核对映射。生成的配置包含内部选择器，不提交仓库。匿名访问仅通过 Grafana 已分享的仪表板，禁止开放数据源。发布前备份，发布后检查匿名返回的元数据及所有面板响应。

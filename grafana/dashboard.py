@@ -60,9 +60,12 @@ def build(labels=None):
     panel("当前游戏", [("{{title}}", "game_info")], "none", 5, 0, 7, True)
     info = PANELS[-1]
     info["options"]["textMode"] = "name"
+    report = f'last_over_time(gamepc_reported_seconds{SELECTOR}[30s])'
     info["targets"][0]["expr"] = (
-        f'topk(1, last_over_time(gamepc_game_info{SELECTOR}[30s])) '
-        f'== on(instance) group_left() last_over_time(gamepc_reported_seconds{SELECTOR}[30s])'
+        f'(topk(1, last_over_time(gamepc_game_info{SELECTOR}[30s])) '
+        f'== on(instance) group_left() {report}) '
+        f'or on() label_set({report}, "title", "未检测到游戏") '
+        'or on() label_set(vector(0), "title", "暂无上报")'
     )
     for i, (title, field, unit) in enumerate([
         ("FPS", "present_fps", "fps"), ("1% Low", "present_low_fps", "fps"),
@@ -83,11 +86,115 @@ def build(labels=None):
     return dict(uid="group-gaming-pcs", title="群友 · 游戏电脑", schemaVersion=39, editable=False,
                 description="按显示名或设备代号选择。仅展示开启历史的设备。顶部性能为最近 30 秒的读数，缺测不代表关机。下方按时间区间取平均，保留策略为 90 天。",
                 timezone="browser", refresh="10s", time={"from": "now-1h", "to": "now"}, graphTooltip=1,
-                templating={"list": [device_variable(labels or {})]}, panels=PANELS)
+                templating={"list": [device_variable(labels or {})]}, panels=list(PANELS))
+
+
+
+def mapping(values):
+    return [{"type": "value", "options": {str(i): {"text": name} for i, name in values.items()}}]
+
+
+def admin(labels):
+    import runpy
+    schema = runpy.run_path(str(ROOT / "collector/server/collector.py"))
+    board = build(labels)
+    board.update(uid="labmen-collector-health", title="Labmen · 采集器诊断")
+    for i, (title, key) in enumerate([("运行版本", "version_info"), ("FPS 采集", "fps_info")]):
+        panel(title, [("{{title}}", key)], "none", 6*i, 36, 6, True)
+        item = PANELS[-1]
+        item["options"]["textMode"] = "name"
+        item["targets"][0]["expr"] = (
+            f'(topk(1,last_over_time(gamepc_{key}{SELECTOR}[30s])) == on(instance) group_left() '
+            f'last_over_time(gamepc_reported_seconds{SELECTOR}[30s])) or on() label_set(vector(0),"title","暂无上报")')
+    for i, (title, key, states) in enumerate([
+            ("CPU 温度采集", "cpu_sensor_status", schema["CPU_STATUS"]),
+            ("更新结果", "update_status", schema["UPDATE_STATUS"])]):
+        panel(title, [(title, key)], "none", 12+6*i, 36, 6, True, mapping(dict(enumerate(states))))
+    for i, (title, key, unit) in enumerate([
+        ("本次游戏时长", "session_seconds", "s"), ("平均 FPS", "session_avg_fps", "fps"),
+        ("1% Low 采样均值", "session_avg_low_fps", "fps"), ("CPU 峰值温度", "session_cpu_peak_celsius", "celsius"),
+        ("GPU 峰值温度", "session_gpu_peak_celsius", "celsius"), ("主进程 CPU", "collector_cpu_percent", "percent"),
+        ("主进程内存", "collector_working_set_bytes", "bytes"), ("运行时长", "collector_uptime_seconds", "s")]):
+        panel(title, [(title, key)], unit, 6*(i%4), 40+4*(i//4), 6, True)
+    for i, (title, key, unit) in enumerate([
+        ("历史 · 游戏时长", "session_seconds", "s"), ("历史 · 本次平均 FPS", "session_avg_fps", "fps"),
+        ("历史 · 主进程 CPU", "collector_cpu_percent", "percent"), ("历史 · 主进程内存", "collector_working_set_bytes", "bytes")]):
+        panel(title, [(title, key)], unit, 12*(i%2), 48+8*(i//2), 12)
+    board["panels"] = [*PANELS[:6], *PANELS[14:26], *PANELS[6:14], *PANELS[26:]]
+    for item in board["panels"][6:18]:
+        item["gridPos"]["y"] -= 32
+    for item in board["panels"][18:26]:
+        item["gridPos"]["y"] += 12
+    return board
+
+
+def comparison(labels, owner):
+    if not labels or not owner or len({owner, *labels.values()}) != len(labels)+1:
+        raise ValueError("Explicit, distinct display names required")
+    board = build(labels)
+    game_expr = PANELS[1]["targets"][0]["expr"]
+    PANELS.clear()
+    board.update(title="Labmen 成员设备状态对比", templating={"list": []},
+                 description="最近 30 秒的游戏与性能，暂无上报不代表关机。曲线按成员对比，缺测留空。")
+    members = [(None, owner), *labels.items()]
+    palette = ["#78A9FF", "#56D9B2", "#FFB868", "#BF93FF"]
+    ibm = '{job="ibm5100",instance="IBM-5100"}'
+    active = f'last_over_time(ibm5100_reachable{ibm}[30s]) == 1'
+    games = json.loads((ROOT / "ibm5100/games.json").read_text())
+    titles = {k: v["title"] for k, v in games.items()}
+    titles.update({"0": "未检测到游戏", "-1": "暂无上报"})
+
+    def metric(device, field, instant):
+        if device is None:
+            if field == "cpu_temperature_celsius":
+                field = "thermal_cpu_temperature_celsius"
+            source = "ibm5100_" + field + ibm
+        else:
+            source = "gamepc_" + field + SELECTOR.replace("$device", device)
+        if instant:
+            value = f'last_over_time({source}[30s])'
+            if device is None:
+                value = f'({value} and on() ({active}))'
+        else:
+            value = f'avg_over_time({source}[20s])'
+        return f'max({value})'
+
+    fields = [("FPS", "present_fps", "fps"), ("1% Low", "present_low_fps", "fps"),
+              ("CPU 负载", "cpu_busy_percent", "percent"), ("GPU 负载", "gpu_busy_percent", "percent"),
+              ("CPU 温度", "cpu_temperature_celsius", "celsius"), ("GPU 温度", "gpu_temperature_celsius", "celsius")]
+    for i, (device, name) in enumerate(members):
+        x, y = 8*(i%3), 16*(i//3)
+        panel(name + " · 当前游戏", [("{{title}}" if device else name, "game_id")], "none", x, y, 8, True)
+        item = PANELS[-1]
+        if device:
+            expr = 'max by(title) (' + game_expr.replace("$device", device) + ')'
+            item["options"]["textMode"] = "name"
+        else:
+            expr = f'(max(last_over_time(ibm5100_game_id{ibm}[30s]) and on() ({active})) or on() (max({active}) * 0) or on() vector(-1))'
+            item["fieldConfig"]["defaults"]["mappings"] = mapping(titles)
+        item["targets"][0]["expr"] = expr
+        item["fieldConfig"]["defaults"]["color"]["fixedColor"] = palette[i%len(palette)]
+        for j, (title, key, unit) in enumerate(fields):
+            panel(name + " · " + title, [(name, key)], unit, x+4*(j%2), y+4+4*(j//2), 4, True)
+            PANELS[-1]["targets"][0]["expr"] = metric(device, key, True)
+            PANELS[-1]["fieldConfig"]["defaults"]["color"]["fixedColor"] = palette[i%len(palette)]
+    for j, (title, key, unit) in enumerate(fields):
+        panel(title + " · 成员对比", [(name, key) for _, name in members], unit,
+              12*(j%2), 16*((len(members)+2)//3)+8*(j//2), 12)
+        item = PANELS[-1]
+        for i, (device, name) in enumerate(members):
+            item["targets"][i]["expr"] = metric(device, key, False)
+            item["fieldConfig"]["overrides"].append({"matcher": {"id": "byName", "options": name},
+                "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": palette[i%len(palette)]}}]})
+    board["panels"] = sorted(PANELS, key=lambda a: (a["gridPos"]["y"], a["gridPos"]["x"]))
+    return board
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--labels", type=Path, help="Private JSON mapping of device IDs to display names")
+    parser.add_argument("--labels", type=Path, help="Private JSON device-to-name mapping")
+    parser.add_argument("--public-owner", help="Generate a public comparison for only the supplied members and this owner")
     args = parser.parse_args()
-    print(json.dumps(build(json.loads(args.labels.read_text()) if args.labels else None), ensure_ascii=False, indent=2))
+    labels = json.loads(args.labels.read_text()) if args.labels else {}
+    result = comparison(labels, args.public_owner) if args.public_owner else admin(labels)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
