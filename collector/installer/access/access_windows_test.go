@@ -112,3 +112,52 @@ func TestRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDeclineAndFailure(t *testing.T) {
+	for _, tc := range []struct {
+		code uint32
+		err  error
+		ok   bool
+	}{
+		{0, nil, true}, {1, nil, false}, {1, windows.ERROR_CANCELLED, false},
+	} {
+		err := authorize("helper", "configure", "user", func(src, args string) (uint32, error) {
+			if args != "configure user" || src != "helper" {
+				t.Fatal("wrong desktop account")
+			}
+			return tc.code, tc.err
+		})
+		if (err == nil) != tc.ok || (tc.err != nil && !errors.Is(err, tc.err)) {
+			t.Fatalf("unexpected result %v", err)
+		}
+	}
+}
+
+func TestCleanupPreservesForeignFiles(t *testing.T) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		t.Skip("requires an isolated admin fixture")
+	}
+	dir := filepath.Join(t.TempDir(), "access")
+	if err := stage(dir); err != nil {
+		t.Fatal(err)
+	}
+	extra := filepath.Join(dir, "foreign")
+	if err := os.WriteFile(extra, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if clean(dir) == nil {
+		t.Fatal("unexpected cleanup")
+	}
+	if _, err := os.Stat(extra); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(extra); err != nil {
+		t.Fatal(err)
+	}
+	if err := clean(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := clean(dir); err != nil {
+		t.Fatal(err)
+	}
+}

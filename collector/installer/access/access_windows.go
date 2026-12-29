@@ -145,7 +145,28 @@ func plain(path string) error {
 	}
 	return nil
 }
-func stage(dir string) error {
+
+// Only remove files belonging to this component. Never recurse into unknown directories.
+func clean(dir string) error {
+	if err := plain(dir); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	entries, err := assets.ReadDir("bundle")
+	if err != nil {
+		return err
+	}
+	for _, f := range entries {
+		if err = os.Remove(filepath.Join(dir, f.Name())); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return os.Remove(dir)
+}
+
+func stage(dir string) (result error) {
 	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)")
 	if err != nil {
 		return err
@@ -155,6 +176,11 @@ func stage(dir string) error {
 	if err = windows.CreateDirectory(utf(dir), &sa); err != nil {
 		return err
 	}
+	defer func() {
+		if result != nil {
+			result = errors.Join(result, clean(dir))
+		}
+	}()
 	entries, err := assets.ReadDir("bundle")
 	if err != nil {
 		return err
@@ -345,10 +371,13 @@ func apply(user *windows.SID, action string) error {
 			if e == nil {
 				k.Close()
 			}
-			return errors.New("无法登记温度组件")
+			return errors.Join(errors.New("无法登记温度组件"), clean(dir))
 		}
 		key = k
-		err = key.SetStringValue("Owner", user.String())
+		if err = key.SetStringValue("Owner", user.String()); err != nil {
+			key.Close()
+			return errors.Join(err, registry.DeleteKey(registry.LOCAL_MACHINE, marker), clean(dir))
+		}
 	}
 	if err != nil {
 		return err
@@ -365,20 +394,7 @@ func apply(user *windows.SID, action string) error {
 		if err = withdraw(key, user, groupChange); err != nil {
 			return err
 		}
-		if err = plain(dir); err == nil {
-			entries, e := assets.ReadDir("bundle")
-			if e != nil {
-				return e
-			}
-			for _, f := range entries {
-				if e = os.Remove(filepath.Join(dir, f.Name())); e != nil && !os.IsNotExist(e) {
-					return e
-				}
-			}
-			if e = os.Remove(dir); e != nil {
-				return e
-			}
-		} else if !os.IsNotExist(err) {
+		if err = clean(dir); err != nil {
 			return err
 		}
 		return registry.DeleteKey(registry.LOCAL_MACHINE, marker)
@@ -418,6 +434,17 @@ func report(src string) {
 		}
 	}
 	message(cpu+"\n\n"+fps, windows.MB_OK)
+}
+
+func authorize(src, action, owner string, ask func(string, string) (uint32, error)) error {
+	code, err := ask(src, action+" "+owner)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return errors.New("权限配置未全部完成，请检查上一步提示")
+	}
+	return nil
 }
 
 func run(args []string) error {
@@ -474,12 +501,8 @@ func run(args []string) error {
 			return windows.ERROR_CANCELLED
 		}
 	}
-	code, err := elevate(src, action+" "+user.String())
-	if err != nil {
+	if err = authorize(src, action, user.String(), elevate); err != nil {
 		return err
-	}
-	if code != 0 {
-		return errors.New("权限配置未全部完成，请检查上一步提示")
 	}
 	if action == "configure" {
 		report(src)
