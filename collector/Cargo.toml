@@ -1,7 +1,13 @@
 [package]
 name = "amadeus-collector"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+personal = ["windows-sys/Win32_Graphics_Gdi"]
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

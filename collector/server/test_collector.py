@@ -65,6 +65,40 @@ class TestCollector(unittest.TestCase):
         self.assertEqual(self.post("/v1/confirm", {"challenge": claim["challenge"], "accept": True}),
                          {"state": "bound"})
 
+    def test_history_is_explicit_per_sample_and_isolated(self):
+        import sqlite3
+        from contextlib import closing
+        from history import drain, encode
+        self.bind()
+        metrics = {"metrics": {"present_fps": 140, "game_id": 1}}
+        self.post("/v1/push", metrics)
+        self.now += 6
+        self.post("/v1/push", dict(metrics, history=False))
+        self.now += 6
+        self.post("/v1/push", dict(metrics, history=1), 400)
+        with closing(sqlite3.connect(self.store.outbox)) as db:
+            self.assertEqual(drain(db, self.fail), 0)
+            for _ in range(2):
+                self.post("/v1/push", dict(metrics, history=True))
+                self.now += 6
+            with self.assertRaises(OSError):
+                drain(db, lambda _: (_ for _ in ()).throw(OSError()))
+            batches = []
+            self.assertEqual(drain(db, batches.append), 2)
+            self.assertEqual(drain(db, self.fail), 0)
+            text = batches[0].decode()
+            self.assertEqual(len(set(line.split('instance="')[1][:15] for line in text.splitlines())), 1)
+            self.assertIn("gamepc_present_fps", text)
+            self.assertNotIn(self.key, text)
+            self.assertNotIn(self.me["personId"], text)
+            self.post("/v1/reset")
+            self.bind()
+            self.post("/v1/push", dict(metrics, history=True))
+            self.assertEqual(drain(db, batches.append), 1)
+            self.assertNotEqual(batches[0].split(b"}")[0], batches[1].split(b"}")[0])
+            with self.assertRaises(ValueError):
+                encode([(1, "a"*12, 123, '{"label":"private"}')])
+
     def test_consent_and_revocation(self):
         data = {"metrics": {"cpu_busy_percent": 55.4, "game_id": 1.0, "gpu_power_watts": 100}}
         self.assertEqual(self.post("/v1/status"), {"state": "unbound"})

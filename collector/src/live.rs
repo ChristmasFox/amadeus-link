@@ -23,7 +23,66 @@ struct Game {
 
 fn identify(pid: u32, exe: &str) -> Option<Game> {
     let id = *GAMES.get(&exe.to_ascii_lowercase())?;
-    Some(Game { pid, id })
+    (pid >= 8).then_some(Game { pid, id })
+}
+
+#[cfg(any(test, all(windows, feature = "personal")))]
+fn personal_game(pid: u32, name: &str, full: bool, rule: Option<bool>) -> Option<Game> {
+    if pid < 8 || rule == Some(false) {
+        return None;
+    }
+    let listed = rule == Some(true);
+    match name.to_lowercase().as_str() {
+        ""
+        | "explorer.exe"
+        | "shellexperiencehost.exe"
+        | "applicationframehost.exe"
+        | "searchhost.exe"
+        | "startmenuexperiencehost.exe"
+        | "lockapp.exe"
+        | "dwm.exe"
+        | "taskmgr.exe"
+        | "system"
+        | "winlogon.exe"
+        | "amadeusgamemetrics.exe" => None,
+        "chrome.exe"
+        | "msedge.exe"
+        | "firefox.exe"
+        | "vivaldi.exe"
+        | "brave.exe"
+        | "opera.exe"
+        | "steam.exe"
+        | "steamwebhelper.exe"
+        | "discord.exe"
+        | "obs64.exe"
+        | "mpv.exe"
+        | "vlc.exe"
+        | "potplayermini64.exe"
+        | "potplayermini.exe"
+        | "wmplayer.exe"
+        | "video.ui.exe"
+        | "mediaplayer.exe"
+        | "radeonsoftware.exe"
+        | "windowsterminal.exe"
+        | "powershell.exe"
+        | "pwsh.exe"
+        | "cmd.exe"
+        | "code.exe"
+        | "mstsc.exe"
+        | "sunshine.exe"
+        | "wechat.exe"
+        | "weixin.exe"
+        | "qq.exe"
+        | "kook.exe"
+        | "teams.exe"
+        | "zoom.exe"
+            if !listed =>
+        {
+            None
+        }
+        file => identify(pid, file)
+            .or_else(|| (listed || full && file.ends_with(".exe")).then_some(Game { pid, id: 0 })),
+    }
 }
 
 #[cfg(windows)]
@@ -56,7 +115,9 @@ mod desktop {
         UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
     };
 
-    fn foreground() -> Option<Game> {
+    fn foreground(
+        select: impl FnOnce(u32, &str, windows_sys::Win32::Foundation::HWND) -> Option<Game>,
+    ) -> Option<Game> {
         let hwnd = unsafe { GetForegroundWindow() };
         let mut pid = 0;
         if hwnd.is_null()
@@ -79,7 +140,11 @@ mod desktop {
         while found != 0 {
             if entry.th32ProcessID == pid {
                 let length = entry.szExeFile.iter().position(|&n| n == 0)?;
-                return identify(pid, &String::from_utf16_lossy(&entry.szExeFile[..length]));
+                return select(
+                    pid,
+                    &String::from_utf16_lossy(&entry.szExeFile[..length]),
+                    hwnd,
+                );
             }
             found = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
         }
@@ -139,7 +204,24 @@ mod desktop {
         reader: Option<JoinHandle<()>>,
         data: Arc<Mutex<(frames::Window, Instant)>>,
     }
+    #[cfg(feature = "personal")]
+    mod personal {
+        include!("personal.rs");
+    }
     impl Monitor {
+        fn sample(&mut self, out: &mut Metrics) -> bool {
+            if self
+                .reader
+                .as_ref()
+                .is_some_and(|reader| !reader.is_finished())
+                && matches!(self.child.try_wait(), Ok(None))
+                && let Ok(data) = self.data.lock()
+            {
+                out.extend(data.0.report(data.1.elapsed().as_secs_f64()));
+                return true;
+            }
+            false
+        }
         fn start(pid: u32) -> io::Result<Self> {
             let mut login = 0;
             if unsafe { ProcessIdToSessionId(std::process::id(), &mut login) } == 0 || login == 0 {
@@ -147,6 +229,9 @@ mod desktop {
             }
             let session = format!("AmadeusCollector_Rust_Frames_{login}");
             let path = std::env::current_exe()?.with_file_name("PresentMon.exe");
+            Self::spawn(pid, session, path)
+        }
+        fn spawn(pid: u32, session: String, path: std::path::PathBuf) -> io::Result<Self> {
             let job = kill_on_close()?;
             let child = Command::new(&path)
                 .current_dir(
@@ -224,6 +309,11 @@ mod desktop {
         monitor: Option<Monitor>,
         retry: Instant,
     }
+    impl Default for Capture {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
     impl Capture {
         pub fn new() -> Self {
             Self {
@@ -233,7 +323,7 @@ mod desktop {
             }
         }
         pub fn sample(&mut self, out: &mut Metrics) {
-            let current = foreground();
+            let current = foreground(|pid, name, _| identify(pid, name));
             if let Some(game) = current {
                 out.insert("game_id", game.id.into());
             }
@@ -245,15 +335,7 @@ mod desktop {
             }
             let Some(game) = current else { return };
             if let Some(monitor) = self.monitor.as_mut() {
-                if monitor
-                    .reader
-                    .as_ref()
-                    .is_some_and(|reader| !reader.is_finished())
-                    && matches!(monitor.child.try_wait(), Ok(None))
-                {
-                    if let Ok(data) = monitor.data.lock() {
-                        out.extend(data.0.report(data.1.elapsed().as_secs_f64()));
-                    }
+                if monitor.sample(out) {
                     return;
                 }
                 self.monitor = None;
@@ -269,6 +351,23 @@ mod desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn personal_rules_preserve_catalog_and_privacy() {
+        for file in ["Explorer.exe", "chrome.exe", "foo.txt"] {
+            assert!(personal_game(44, file, true, None).is_none());
+        }
+        assert!(personal_game(44, "tslgame.exe", true, Some(false)).is_none());
+        assert_eq!(personal_game(44, "Other.exe", true, None).unwrap().id, 0);
+        assert_eq!(
+            personal_game(44, "Window.exe", false, Some(true))
+                .unwrap()
+                .id,
+            0
+        );
+        assert_eq!(personal_game(44, "TslGame.exe", false, None).unwrap().id, 1);
+        assert!(identify(0, "TslGame.exe").is_none());
+        assert!(identify(44, "Other.exe").is_none());
+    }
     #[test]
     fn catalog_is_exact_and_pid_scoped() {
         let a = identify(44, "TslGame.EXE").unwrap();

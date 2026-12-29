@@ -8,17 +8,9 @@ import (
 )
 
 func TestGameCatalogAndPipe(t *testing.T) {
-	if gameID(0, "tslgame.exe") != 0 || gameID(364, "TsLGamE.ExE") != 1 || gameID(364, "CS2.EXE") != 2 {
-		t.Fatal("unexpected catalog match")
-	}
-	for _, file := range []string{"", "private.exe", "tslgame.exe.bak", "nottslgame.exe", "c:\\tslgame.exe", "chrome.exe"} {
-		if gameID(364, file) != 0 {
-			t.Fatal("must be unknown", file)
-		}
-	}
 	for id, game := range games {
 		for _, name := range game.Files {
-			pkt := desktopSample{PID: 53761, Game: gameID(53761, name), Data: values{"adlx_state": 1}}
+			pkt := desktopSample{PID: 53761, Game: id, Data: values{"adlx_state": 1}}
 			payload, err := json.Marshal(pkt)
 			got, ok := parseDesktop(payload)
 			if err != nil || !ok || got.Game != id || strings.Contains(string(payload), name) || strings.Contains(string(payload), game.Title) {

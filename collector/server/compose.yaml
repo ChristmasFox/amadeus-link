@@ -27,7 +27,35 @@ services:
     healthcheck:
       test: ["CMD","python3","-I","-B","-c","import socket; [socket.create_connection(('localhost',p),2).close() for p in (19283,19284)]"]
       interval: 1m
+      start_period: 10s
+      start_interval: 2s
       timeout: 6s
+  history:
+    image: python:3.13-alpine
+    command: ["python3", "-I", "-B", "/app/history.py"]
+    depends_on:
+      collector:
+        condition: service_healthy
+    restart: unless-stopped
+    user: "${COLLECTOR_UID:-1000}:${COLLECTOR_GID:-1000}"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 48m
+    cpus: 0.25
+    pids_limit: 12
+    volumes:
+      - ./history.py:/app/history.py:ro
+      - ./collector.py:/app/collector.py:ro
+      - ${COLLECTOR_DATA_DIR:?set private database directory}/history:/history
+    networks: [ano_internal]
+    healthcheck:
+      test: ["CMD","python3","-I","-B","-c","import os,time; assert time.time()-os.stat('/history/healthy').st_mtime<90"]
+      interval: 15s
+      timeout: 4s
+      start_period: 10s
 networks:
+  ano_internal:
+    external: true
   amadeus_network:
     external: true

@@ -94,7 +94,7 @@ def main():
     args = parser.parse_args()
     endpoint(os.getenv("AMADEUS_COLLECTOR_HOST", ""))
     out = args.output.expanduser().resolve()
-    if out.suffix.lower() != ".exe" or out.exists() or out.is_relative_to(ROOT.parents[2]):
+    if out.suffix.lower() != ".exe" or out.exists() or out.is_relative_to(ROOT.parent):
         parser.error("Choose a new .exe outside the repository")
     subprocess.run(["cargo", "build", "--release", "--locked", "--target", TARGET],
                    cwd=ROOT, check=True)

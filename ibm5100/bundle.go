@@ -14,6 +14,7 @@ import (
 	"strings"
 )
 
+const coreDLL = "amadeus_collector.dll"
 const rustExe = "amadeus-collector.exe"
 const pmExe = "PresentMon-2.6.1-x64.exe"
 const pmSHA = "809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a"
@@ -32,10 +33,13 @@ func componentFiles(blob []byte, sum string) ([]*zip.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	var worker, core bool
 	for _, f := range files {
-		if f.Name == rustExe {
-			return files, nil
-		}
+		worker = worker || f.Name == rustExe
+		core = core || f.Name == coreDLL
+	}
+	if worker && core {
+		return files, nil
 	}
 	return nil, errors.New("缺少 Rust 采集器")
 }

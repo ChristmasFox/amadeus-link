@@ -15,21 +15,15 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use windows_sys::{
-    Win32::{System::Threading::CREATE_NO_WINDOW, UI::WindowsAndMessaging::*},
-    core::w,
-};
+use windows_sys::Win32::{System::Threading::CREATE_NO_WINDOW, UI::WindowsAndMessaging::*};
 
 fn message(text: &str, style: u32) -> i32 {
+    let title: Vec<u16> = concat!("Amadeus Collector · 群友版 ", env!("CARGO_PKG_VERSION"))
+        .encode_utf16()
+        .chain([0])
+        .collect();
     let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            wide.as_ptr(),
-            w!("Amadeus Collector"),
-            style,
-        )
-    }
+    unsafe { MessageBoxW(std::ptr::null_mut(), wide.as_ptr(), title.as_ptr(), style) }
 }
 struct Pairing;
 impl Dialog for Pairing {
@@ -127,7 +121,10 @@ fn background(dir: &Path, path: &Path) -> Result<()> {
                 sensors.sample(&mut metrics)
             }
             if Instant::now() >= due && metrics.contains_key("cpu_busy_percent") {
-                if api.push(&metrics).is_err() {
+                if api
+                    .push(&metrics, dir.join("history-v1").is_file())
+                    .is_err()
+                {
                     break;
                 }
                 retry = 5;
@@ -142,6 +139,18 @@ fn background(dir: &Path, path: &Path) -> Result<()> {
         retry = (retry * 2).min(120);
     }
 }
+
+fn set_history(dir: &Path, enabled: bool) -> Result<()> {
+    let flag = dir.join("history-v1");
+    if enabled {
+        fs::write(flag, b"90d")?;
+    } else if flag.try_exists()? {
+        fs::remove_file(flag)?;
+    }
+    Ok(())
+}
+
+const NOTICE: &str = "历史记录开启后，采集指标（含游戏编号与帧率）按随机设备代号保存约 90 天，管理员可在 Grafana 查看。关闭后只保留最近一份读数，最长 10 分钟。已保存的历史到期清理。";
 
 fn run(mode: &str) -> Result<()> {
     let dir = identity::directory()?;
@@ -159,6 +168,7 @@ fn run(mode: &str) -> Result<()> {
             Client::new(&identity::load(&path)?)?.reset()?;
             fs::remove_file(path)?;
         }
+        set_history(&dir, false)?;
         return Ok(());
     }
     let key = if path.try_exists()? {
@@ -176,23 +186,56 @@ fn run(mode: &str) -> Result<()> {
     }
     if status? == State::Bound {
         start(&dir)?;
-        if message(
-            "这台电脑已经绑定，后台采集已启用。\n\n需要停止上报并解除绑定吗？",
-            MB_YESNO | MB_DEFBUTTON2,
-        ) == IDYES
-        {
-            stop(&dir)?;
-            api.reset()?;
-            fs::remove_file(path)?;
-            message("已解绑并清除设备身份。", MB_OK);
+        let enabled = dir.join("history-v1").is_file();
+        let state = if enabled { "已开启" } else { "已关闭" };
+        match message(
+            &format!(
+                "已绑定，历史记录{state}。{NOTICE}\n\n是　更改历史记录设置\n否　进入解绑确认\n取消　保持当前设置"
+            ),
+            MB_YESNOCANCEL | MB_DEFBUTTON3,
+        ) {
+            IDYES => {
+                let choice = message(
+                    &format!(
+                        "{NOTICE}\n\n是　开启历史记录\n否　仅保留最新读数\n取消　保持当前设置"
+                    ),
+                    MB_YESNOCANCEL
+                        | if enabled {
+                            MB_DEFBUTTON1
+                        } else {
+                            MB_DEFBUTTON2
+                        },
+                );
+                if choice == IDYES || choice == IDNO {
+                    stop(&dir)?;
+                    set_history(&dir, choice == IDYES)?;
+                    start(&dir)?;
+                    message("历史记录设置已更新。", MB_OK);
+                }
+            }
+            IDNO if message(
+                "停止上报并解除绑定吗？已保存的历史到期清理。",
+                MB_YESNO | MB_DEFBUTTON2,
+            ) == IDYES =>
+            {
+                stop(&dir)?;
+                api.reset()?;
+                fs::remove_file(path)?;
+                set_history(&dir, false)?;
+                message("已解绑并清除设备身份。", MB_OK);
+            }
+            _ => {}
         }
         return Ok(());
     }
-    if message(
-        "绑定后，登录 Windows 时会在后台运行。通过 HTTPS 上报 CPU、显卡、内存、网速、前台游戏编号和帧率。服务器仅保留最近一份读数，主群查询结果群内可见。\n\n不上传窗口标题、进程名或文件路径，不提供远程控制。可在开始菜单重新打开本程序解绑。\n\n要获取设备码吗？",
-        MB_YESNO,
-    ) == IDYES
-    {
+    let choice = message(
+        &format!(
+            "绑定后，登录 Windows 时会在后台运行。通过 HTTPS 上报 CPU、显卡、内存、网速、前台游戏编号和帧率。主群查询结果群内可见。\n\n{NOTICE}\n\n不上传窗口标题、进程名或文件路径，不提供远程控制。可在开始菜单更改设置或解绑。\n\n是　开启历史记录并获取设备码（默认）\n否　仅保留最新读数并获取设备码\n取消　退出"
+        ),
+        MB_YESNOCANCEL | MB_DEFBUTTON1,
+    );
+    if choice == IDYES || choice == IDNO {
+        set_history(&dir, choice == IDYES)?;
         if protocol::pair(&api, &Pairing)? {
             start(&dir)?;
             message("已绑定。现在可以在主群 @Kurisu 查询自己的电脑。", MB_OK);

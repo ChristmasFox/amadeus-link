@@ -1,4 +1,4 @@
-Amadeus Lab    IBM-5100 一体监控 v4.0
+Amadeus Lab    IBM-5100 个人版 v{version}
 Windows 11 x64    AMD 显卡    专供这台电脑
 
 安装与升级

@@ -70,7 +70,7 @@ fn rust_to_python_with_disposable_http_listeners() {
         ("game_id", 1.),
         ("present_fps", 135.),
     ]);
-    client.push(&metrics).unwrap();
+    client.push(&metrics, true).unwrap();
     let sample = client.group("query", json!({}));
     assert_eq!(sample["metrics"], json!(metrics));
     assert_eq!(sample["gameTitle"], "PUBG · 绝地求生");

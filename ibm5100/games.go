@@ -19,9 +19,9 @@ type game struct {
 }
 
 var games = map[uint16]game{}
-var byFile = map[string]uint16{}
 
 func init() {
+	byFile := map[string]uint16{}
 	if err := json.Unmarshal(gameCatalog, &games); err != nil {
 		panic(err)
 	}
@@ -37,13 +37,6 @@ func init() {
 			byFile[file] = id
 		}
 	}
-}
-
-func gameID(pid uint32, file string) uint16 {
-	if pid == 0 {
-		return 0
-	}
-	return byFile[strings.ToLower(file)]
 }
 
 // A pause is meaningful only within one console session. Keep a single

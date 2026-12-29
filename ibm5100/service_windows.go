@@ -20,7 +20,9 @@ var observer, reference string
 
 const serviceName = "AmadeusGameMetrics"
 const port = "19182"
-const caption = "Amadeus Lab  /  IBM-5100"
+
+var releaseVersion = "dev"
+var caption = "Amadeus Collector  /  个人版 " + releaseVersion + "  /  IBM-5100"
 
 type service struct{ host, ref netip.Addr }
 

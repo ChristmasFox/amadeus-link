@@ -88,6 +88,13 @@ def status(row):
 class Store:
     def __init__(self, path, catalog=CATALOG, clock=time.time):
         self.path, self.clock = path, clock
+        queue = Path(path).parent / "history"
+        queue.mkdir(mode=0o700, exist_ok=True)
+        self.outbox = queue / "queue.sqlite3"
+        with closing(sqlite3.connect(self.outbox)) as queue_db:
+            queue_db.execute("""CREATE TABLE IF NOT EXISTS samples (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, alias TEXT NOT NULL,
+                reported INTEGER NOT NULL, metrics TEXT NOT NULL)""")
         entries = json.loads(Path(catalog).read_text(encoding="utf-8"))
         self.titles = {int(key): entry["title"] for key, entry in entries.items()}
         self.games = {0, *self.titles}
@@ -99,11 +106,19 @@ class Store:
                 CHECK (code IS NOT NULL OR person IS NOT NULL)
             )""")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS aliases (
+                device TEXT PRIMARY KEY REFERENCES devices(device) ON DELETE CASCADE,
+                alias TEXT UNIQUE NOT NULL)""")
+
     def run(self, path, body, device=None):
         if not isinstance(body, dict):
             raise Failure()
         with closing(sqlite3.connect(self.path, timeout=2)) as db, db:
             db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
+            history = path == "/v1/push" and body.get("history") is True
+            if history:
+                db.execute("ATTACH DATABASE ? AS outbox", (str(self.outbox),))
             db.execute("BEGIN IMMEDIATE")
             now = int(self.clock())
             db.execute("DELETE FROM devices WHERE expires <= ?", (now,))
@@ -118,14 +133,22 @@ class Store:
     def public(self, db, path, body, device, now):
         row = db.execute("SELECT * FROM devices WHERE device=?", (device,)).fetchone()
         if path == "/v1/push":
-            if set(body) != {"metrics"}:
+            if set(body) - {"metrics", "history"} or "metrics" not in body or type(body.get("history", False)) is not bool:
                 raise Failure()
             if not row or row["code"] is not None:
                 raise Failure(409, "not_bound")
             if row["reported"] == now:
                 raise Failure(429, "rate_limit")
-            db.execute("UPDATE devices SET metrics=?, reported=? WHERE device=?",
-                       (metrics_json(body["metrics"], self.games), now, device))
+            metrics = metrics_json(body["metrics"], self.games)
+            db.execute("UPDATE devices SET metrics=?, reported=? WHERE device=?", (metrics, now, device))
+            if body.get("history") is True:
+                db.execute("INSERT INTO aliases VALUES(?,?) ON CONFLICT(device) DO NOTHING",
+                           (device, secrets.token_hex(6)))
+                alias = db.execute("SELECT alias FROM aliases WHERE device=?", (device,)).fetchone()[0]
+                db.execute("INSERT INTO outbox.samples(alias,reported,metrics) VALUES(?,?,?)",
+                           (alias, now, metrics))
+                # Bound disk usage during an extended database outage.
+                db.execute("DELETE FROM outbox.samples WHERE seq <= last_insert_rowid() - 50000")
             return {"state": "bound"}
         if path == "/v1/confirm":
             if (set(body) != {"challenge", "accept"} or type(body["accept"]) is not bool

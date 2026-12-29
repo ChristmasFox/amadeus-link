@@ -50,8 +50,8 @@ pub trait Transport {
         }
         Ok(())
     }
-    fn push(&self, metrics: &Metrics) -> Result<()> {
-        if self.call("push", json!({"metrics":metrics}))? != State::Bound {
+    fn push(&self, metrics: &Metrics, history: bool) -> Result<()> {
+        if self.call("push", json!({"metrics":metrics,"history":history}))? != State::Bound {
             return Err(Error::other("unbound"));
         }
         Ok(())
@@ -126,14 +126,18 @@ mod tests {
                 ),
             ];
             if accept {
-                flow.push(("push", json!({"metrics":{"cpu_busy_percent":20.0}}), bound));
+                flow.push((
+                    "push",
+                    json!({"metrics":{"cpu_busy_percent":20.0},"history":true}),
+                    bound,
+                ));
             }
             flow.push(("reset", json!({}), json!({"state":"unbound"})));
             let fake = Fake(flow.into(), accept);
             let result = pair(&fake, &fake).unwrap();
             assert_eq!(result, accept);
             if result {
-                fake.push(&Metrics::from([("cpu_busy_percent", 20.)]))
+                fake.push(&Metrics::from([("cpu_busy_percent", 20.)]), true)
                     .unwrap();
             }
             fake.reset().unwrap();

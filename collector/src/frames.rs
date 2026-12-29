@@ -212,6 +212,26 @@ mod tests {
         assert!(window.report(0.).is_empty());
     }
     #[test]
+    fn independent_windows_and_swapchain_switch() {
+        let mut window = Window::default();
+        for _ in 0..80 {
+            assert!(window.push(1, 0., 4.));
+        }
+        for _ in 0..19 {
+            assert!(window.push(1, 4., 10.));
+        }
+        assert_eq!(window.report(0.).len(), 2);
+        assert!(window.push(1, 4., 10.));
+        assert_eq!(window.report(0.)["present_low_fps"], 100.);
+        assert_eq!(window.report(0.)["present_frame_p99_ms"], 10.);
+        assert!(window.report(2.1).is_empty());
+        for _ in 0..150 {
+            assert!(window.push(2, 8., 8.));
+        }
+        assert_eq!(window.report(0.)["present_fps"], 125.);
+        assert_eq!(window.report(0.)["present_low_fps"], 125.);
+    }
+    #[test]
     fn stale_frames_do_not_affect_recent_fps() {
         let data = format!("{HEADER}x,1,1,0,400\nx,1,1,12,8\nx,1,1,13,8\n");
         let r = replay(data.as_bytes(), 1).unwrap();

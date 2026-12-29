@@ -19,9 +19,9 @@
 1. `/v1/pair` 提交 `{}`，返回 pending 和十分钟有效的 `code`。重复调用保持当前状态，不延长有效期。`/v1/status` 提交 `{}` 查询状态。
 2. Lab 从可信发送者信息确定 `personId`，用内部密钥调用 `/internal/claim`，传入 `personId` 和 `code`。返回 claimed 和六位字符串 `challenge`。同一人同一码可重试。每人和每台设备只能拥有一个待确认或已确认关系。
 3. 电脑调用 `/v1/confirm`，传入当前 `challenge` 和布尔值 `accept`。同意后进入 bound，短码失效。拒绝后返回新的 pending 短码。逾期后重新申请。
-4. `/v1/push` 只接收 bound 设备的 `metrics` 数字字典。允许的字段和单位见 `collector.py` 中的 `LIMITS`。不接受进程名、路径、地址、游戏截图或额外字段。仅保存最近一次样本，超过十分钟查询不返回，后台每分钟清理过期行和样本。
+4. `/v1/push` 接收 bound 设备的 `metrics` 数字字典和可选布尔值 `history`。允许的字段和单位见 `collector.py` 中的 `LIMITS`。不接受进程名、路径、地址、游戏截图或额外字段。实时查询仅保存最近一次样本，超过十分钟查询不返回，后台每分钟清理过期行和样本。
 5. Lab 调用 `/internal/query` 只传当前 `personId`。结果包括 `state`，有数据时包含 `metrics` 和接收后经过的整数秒 `ageSeconds`。没有数据不能判定电脑关机。
-6. Lab 调用 `/internal/revoke` 传当前 `personId`，或设备调用 `/v1/reset` 提交 `{}`，均移除绑定和样本。重新绑定需要新的申请及本机确认。
+6. Lab 调用 `/internal/revoke` 传当前 `personId`，或设备调用 `/v1/reset` 提交 `{}`，均移除绑定、设备代号映射和最新读数。已入队或落库的历史按原保留策略清理。重新绑定需要新的申请及本机确认。
 
 成功返回 HTTP 200。参数错误返回 400，认证失败 401，未知路径或短码不可用 404，绑定冲突 409，正文过大 413，限流 429，存储暂时不可用 503。设备接口不提供远控指令。
 
@@ -34,3 +34,9 @@
 VPS 上的 Caddy 复用 HTTPS 443。将两个 frpc 片段分别合入 Lab 和 VPS 的已认证客户端配置，使用相同的高强度 COLLECTOR_TUNNEL_KEY，独立于 API 密钥。两端应属于相同 FRP 用户。Lab 客户端需要能访问本机回环端口，VPS 侧的 frpc 访问端只绑定回环 19283。若 VPS 只有 frps，需要单独运行受 systemd 管理的 frpc 访问端，增加一个轻量进程。不把内部端口加进公网允许列表。
 
 分别执行 `frpc verify -c 文件名`，设置 COLLECTOR_HOST 为安装包对应的独立域名，再用 `caddy validate --adapter caddyfile --config Caddyfile.example` 检查。上线前核实 DNS、证书和密钥挂载，检查 /internal/query 在公网返回 404，再通过本人确认验证绑定、上报、查询和撤销。撤回时先移除 Caddy 路由和隧道，再停接收容器，保留数据库和密钥。
+
+## 群友历史
+
+每份上报仅在 history 为 true 时进入历史队列。0.1.4 不传这个字段，维持原行为。各次绑定使用独立随机代号。数据目录下的 history 子目录需要与接收服务同属一个 UID，权限 0700。预先创建该目录再启动 Compose。队列与最新读数一起事务写入，最多保留 5 万条待传样本。故障重试可能重复写入相同时间戳，超过容量时移除最老的待传样本。
+
+Compose 的 history 容器只挂载队列和代码，使用 ano_internal 访问 VictoriaMetrics 的导入接口，限制为 0.25 核、48 MiB，不发布端口。持久化使用已有的 VictoriaMetrics 数据卷和 90 天保留策略。用 docker compose ps 和队列表 samples 的条数检查积压。回滚时先停止 history，再恢复备份的 compose.yaml 和接收器并重建，保留数据目录。

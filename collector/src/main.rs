@@ -4,18 +4,19 @@
 mod app;
 #[cfg(test)]
 mod contract;
-mod frames;
+use amadeus_collector::frames;
 #[cfg(windows)]
 mod https;
 #[cfg(windows)]
 mod identity;
-#[cfg(any(windows, test))]
-mod live;
+#[cfg(windows)]
+use amadeus_collector::live;
 #[cfg(any(windows, test))]
 mod protocol;
 #[cfg(any(windows, test))]
 mod thermal;
-type Metrics = std::collections::BTreeMap<&'static str, f64>;
+#[cfg(any(windows, test))]
+use amadeus_collector::Metrics;
 #[cfg(any(windows, test))]
 mod sample;
 #[cfg(windows)]

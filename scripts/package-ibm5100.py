@@ -61,6 +61,7 @@ def component_bundle(stage, args, rust):
     for name in (PM, DRIVER):
         shutil.copyfile(args.tools / name, source / name)
     shutil.copyfile(rust, source / "amadeus-collector.exe")
+    shutil.copyfile(rust.with_name("amadeus_collector.dll"), source / "amadeus_collector.dll")
     bundle = stage / "components.stub"
     with zipfile.ZipFile(bundle, "w") as z:
         for f in sorted(source.iterdir()):
@@ -84,7 +85,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     out = args.output.expanduser().resolve()
-    if out.is_relative_to(ROOT.parents[1]) or out.exists() or out.suffix != ".zip":
+    if out.is_relative_to(ROOT) or out.exists() or out.suffix != ".zip":
         parser.error("Choose a new .zip file outside the repository")
     if not any(args.observer in ipaddress.IPv4Network((n, mask)) for n, mask in
                ((10 << 24, 8), ((172 << 24) + (16 << 16), 12), ((192 << 24) + (168 << 16), 16))):
@@ -115,10 +116,12 @@ def main():
         rust_env = os.environ.copy()
         rust_env.pop("AMADEUS_COLLECTOR_HOST", None)
         subprocess.run(["cargo", "build", "--locked", "--release", "--target", target,
-                        "--target-dir", str(stage / "target")], cwd=collector, env=rust_env, check=True)
+                        "--features", "personal", "--target-dir", str(stage / "target")], cwd=collector, env=rust_env, check=True)
         rust = stage / "target" / target / "release" / "amadeus-collector.exe"
         metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1"],
                                                        cwd=collector))
+        version = next(p["version"] for p in metadata["packages"] if p["id"] == metadata["resolve"]["root"])
+        core = rust.with_name("amadeus_collector.dll")
         notices = stage / "rust-notices"
         runpy.run_path(str(collector / "installer/build.py"))["licenses"](metadata, notices)
         for notice in notices.rglob("*"):
@@ -127,14 +130,14 @@ def main():
         bundle = component_bundle(stage, args, rust)
         exe = stage / "IBM-5100-Setup.exe"
         flags = (f"-s -w -H=windowsgui -X main.observer={args.observer} -X main.reference={args.reference}"
-                 f" -X main.componentsSHA={digest(bundle)} -X main.rustSHA={digest(rust)}")
+                 f" -X main.releaseVersion={version} -X main.coreSHA={digest(core)} -X main.componentsSHA={digest(bundle)} -X main.rustSHA={digest(rust)}")
         subprocess.run(["go", "build", "-mod=readonly", "-buildvcs=false", "-trimpath",
                         "-ldflags", flags, "-o", str(exe), "."], env=env, cwd=stage, check=True)
         image = exe.read_bytes()
-        if digest(rust).encode() not in image or not image.startswith(b"MZ") or bundle.read_bytes() not in image or digest(bundle).encode() not in image:
+        if digest(core).encode() not in image or digest(rust).encode() not in image or not image.startswith(b"MZ") or bundle.read_bytes() not in image or digest(bundle).encode() not in image:
             raise ValueError("Missing embedded bundle")
         readme = (SRC / "install.txt").read_text(encoding="utf-8")
-        readme = readme.replace("{observer}", str(args.observer)).replace("{reference}", str(args.reference))
+        readme = readme.replace("{version}", version).replace("{observer}", str(args.observer)).replace("{reference}", str(args.reference))
         readme += f"\nIBM-5100-Setup.exe  SHA-256\n{digest(exe)}\n"
         with out.open("xb") as stream:
             os.fchmod(stream.fileno(), 0o600)

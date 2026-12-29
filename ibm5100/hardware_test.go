@@ -53,7 +53,7 @@ func TestRustRequiredInNewBundle(t *testing.T) {
 		z := zip.NewWriter(&b)
 		files := []string{pmExe, driverExe, cpuExe, cpuExe + ".config", "LibreHardwareMonitorLib.dll"}
 		if withRust {
-			files = append(files, rustExe)
+			files = append(files, rustExe, coreDLL)
 		}
 		for _, name := range files {
 			if _, err := z.Create(name); err != nil {

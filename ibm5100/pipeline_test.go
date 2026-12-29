@@ -36,20 +36,7 @@ func TestCompleteScrape(t *testing.T) {
 		sensors[v.metric] = 4
 	}
 	c.publish("sensors", now, sensors)
-	var p pmParser
-	p.parse("Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,Dropped,TimeInSeconds,msInPresentAPI,msBetweenPresents", 53902)
-	var w frameWindow
-	for i := 0; i < 2000; i++ {
-		chain, interval, ok := p.parse("private-game.exe,53902,0x000000006AAAAD34,DXGI,0,512,0,1,0.05,5.0", 53902)
-		if !ok {
-			t.Fatal("missing frame")
-		}
-		w.push(chain, interval, now.Add(time.Duration(i-1999)*5*time.Millisecond))
-	}
-	summary := w.result(now)
-	if len(summary) != 4 || summary["present_fps"] != 200 || summary["present_low_fps"] != 200 {
-		t.Fatal(summary)
-	}
+	summary := values{"present_fps": 200, "present_low_fps": 200, "present_frame_time_ms": 5, "present_frame_p99_ms": 5}
 	summary["present_state"] = 2
 	summary["present_cpu_percent"] = 0.01
 	summary["present_working_set_bytes"] = 123456
@@ -61,7 +48,7 @@ func TestCompleteScrape(t *testing.T) {
 	if !ok {
 		t.Fatal("invalid desktop packet")
 	}
-	local := inputs{desktop: sample{now, pkt.Data}, pid: pkt.PID, game: gameID(pkt.PID, "TslGame.exe"), session: 1, thermal: sample{now, thermal}}
+	local := inputs{desktop: sample{now, pkt.Data}, pid: pkt.PID, game: 1, session: 1, thermal: sample{now, thermal}}
 	in := local.read(now)
 	for k, v := range summary {
 		in.data[k] = v
@@ -107,33 +94,5 @@ func TestCompleteScrape(t *testing.T) {
 	}
 	if c.snapshot(at.Add(time.Second*9)) != "" {
 		t.Fatal("stale payload")
-	}
-}
-
-func TestIndependentPresentationWindows(t *testing.T) {
-	now := time.Unix(1800000000, 0)
-	var w frameWindow
-	for i := 0; i < 80; i++ {
-		w.push(1, 4, now.Add(-4*time.Second))
-	}
-	for i := 0; i < 19; i++ {
-		w.push(1, 10, now)
-	}
-	data := w.result(now)
-	if len(data) != 2 || data["present_fps"] != 100 {
-		t.Fatal(data)
-	}
-	w.push(1, 10, now)
-	if got := w.result(now); got["present_low_fps"] != 100 || got["present_frame_p99_ms"] != 10 {
-		t.Fatal(got)
-	}
-	if len(w.result(now.Add(2100*time.Millisecond))) != 0 {
-		t.Fatal("old game shown as current")
-	}
-	for i := 0; i < 150; i++ {
-		w.push(2, 8, now.Add(4*time.Second))
-	}
-	if got := w.result(now.Add(4 * time.Second)); got["present_low_fps"] != 125 || got["present_fps"] != 125 {
-		t.Fatal(got)
 	}
 }

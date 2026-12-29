@@ -1,40 +1,56 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
-	"strings"
+	"sync"
+
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-const pmSession = "AmadeusGameMetrics_GameFrames_v3"
-
 var errComponent = errors.New("missing or unexpected component")
+var coreSHA string
+
+type gameCore struct{ focus, begin, poll, value, end *windows.Proc }
+
+// Load only the verified, installed DLL, once per process. Rust owns the process handle.
+var loadCore = sync.OnceValues(func() (*gameCore, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	file := filepath.Join(filepath.Dir(self), componentDir, coreDLL)
+	if sum, err := fileHash(file); err != nil || fmt.Sprintf("%x", sum) != coreSHA {
+		return nil, errComponent
+	}
+	dll, err := windows.LoadDLL(file)
+	if err != nil {
+		return nil, err
+	}
+	core := &gameCore{}
+	for name, target := range map[string]**windows.Proc{"focus": &core.focus, "begin": &core.begin, "poll": &core.poll, "value": &core.value, "end": &core.end} {
+		*target, err = dll.FindProc("collector_" + name)
+		if err != nil {
+			dll.Release()
+			return nil, err
+		}
+	}
+	return core, nil
+})
 
 type capture struct {
-	pid       uint32
-	cmd       *exec.Cmd
-	job, proc windows.Handle
-	done      chan struct{}
-	frames    frameWindow
-	usage     overhead
-}
-
-func pmCommand(ctx context.Context, file string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, file, append([]string{"--session_name", pmSession}, args...)...)
-	cmd.Dir = filepath.Dir(file)
-	cmd.SysProcAttr = &windows.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW, HideWindow: true}
-	return cmd
+	core  *gameCore
+	proc  windows.Handle
+	usage overhead
 }
 
 func startWorker(cmd *exec.Cmd) (io.ReadCloser, windows.Handle, windows.Handle, error) {
@@ -85,58 +101,35 @@ func openCapture(pid uint32) (*capture, error) {
 	if sum, err := fileHash(file); err != nil || fmt.Sprintf("%x", sum) != pmSHA {
 		return nil, errComponent
 	}
-	cmd := pmCommand(context.Background(), file,
-		"--process_id", strconv.FormatUint(uint64(pid), 10),
-		"--v1_metrics", "--output_stdout", "--no_console_stats",
-		"--no_track_input", "--no_track_gpu", "--no_track_display",
-		"--stop_existing_session", "--terminate_on_proc_exit")
-	pipe, job, handle, err := startWorker(cmd)
+	core, err := loadCore()
 	if err != nil {
-		return nil, err
+		return nil, errComponent
 	}
-	c := &capture{pid: pid, cmd: cmd, job: job, proc: handle, done: make(chan struct{})}
-	go func() {
-		defer close(c.done)
-		scan := bufio.NewScanner(pipe)
-		scan.Buffer(make([]byte, 4096), 16384)
-		var p pmParser
-		for scan.Scan() {
-			if chain, ms, ok := p.parse(strings.ReplaceAll(scan.Text(), "\x00", ""), pid); ok {
-				c.frames.push(chain, ms, time.Now())
-			}
-		}
-		if scan.Err() != nil {
-			cmd.Process.Kill()
-		}
-		cmd.Wait()
-	}()
-	return c, nil
+	handle, _, _ := core.begin.Call(uintptr(pid))
+	if handle == 0 {
+		return nil, errors.New("PresentMon start failed")
+	}
+	return &capture{core: core, proc: windows.Handle(handle)}, nil
 }
 
-func (c *capture) release() {
-	windows.CloseHandle(c.proc)
-	windows.CloseHandle(c.job)
-}
+func (c *capture) stop() { c.core.end.Call() }
 
-func (c *capture) stop() {
-	defer c.release()
-	select {
-	case <-c.done:
-		return
-	default:
+func (c *capture) read(data values) bool {
+	ok, _, _ := c.core.poll.Call()
+	if ok == 0 {
+		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
-	pmCommand(ctx, c.cmd.Path, "--terminate_existing_session").Run()
-	select {
-	case <-c.done:
-	case <-time.After(1200 * time.Millisecond):
-		c.cmd.Process.Kill()
-		select {
-		case <-c.done:
-		case <-time.After(time.Second):
+	c.usage.process(c.proc, "present", data)
+	for i, key := range []string{"present_fps", "present_frame_time_ms", "present_low_fps", "present_frame_p99_ms"} {
+		bits, _, _ := c.core.value.Call(uintptr(i))
+		if n := math.Float64frombits(uint64(bits)); n > 0 && !math.IsInf(n, 0) {
+			data[key] = n
 		}
 	}
+	if data["present_fps"] > 0 {
+		data["present_state"] = 2
+	}
+	return true
 }
 
 func collectFrames(ctx context.Context, c *cache, done chan<- struct{}) {
@@ -184,16 +177,6 @@ func collectFrames(ctx context.Context, c *cache, done chan<- struct{}) {
 				continue
 			}
 		}
-		if pm != nil {
-			select {
-			case <-pm.done:
-				pm.release()
-				pm = nil
-				failure = 3
-				retry = now.Add(15 * time.Second)
-			default:
-			}
-		}
 		if pid != 0 {
 			// A transient focus change must not start an ETW session.
 			if pm == nil && !switched && !now.Before(retry) && ctx.Err() == nil {
@@ -208,13 +191,12 @@ func collectFrames(ctx context.Context, c *cache, done chan<- struct{}) {
 				}
 			}
 			if pm != nil {
-				pm.usage.process(pm.proc, "present", data)
-				v := pm.frames.result(time.Now())
-				if len(v) > 0 {
-					data["present_state"] = 2
-					for key, val := range v {
-						data[key] = val
-					}
+				if !pm.read(data) {
+					pm.stop()
+					pm = nil
+					failure = 3
+					data["present_state"] = failure
+					retry = now.Add(15 * time.Second)
 				}
 			} else if failure != 0 {
 				data["present_state"] = failure
