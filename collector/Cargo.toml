@@ -1,6 +1,6 @@
 [package]
 name = "amadeus-collector"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 
 [lib]
@@ -18,7 +18,10 @@ windows-sys = { version = "0.61", features = [
 
 [dependencies]
 csv = "1.4"
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std"] }
 serde_json = "1"
+sha2 = "0.10"
+steamlocate = "2.1.1"
 
 [profile.release]
 strip = true

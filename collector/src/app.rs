@@ -96,6 +96,7 @@ fn background(dir: &Path, path: &Path) -> Result<()> {
         return Ok(());
     }
     let api = Client::new(&identity::load(path)?)?;
+    crate::update::schedule(dir);
     let mut retry = 5;
     loop {
         match api.status() {
@@ -230,7 +231,7 @@ fn run(mode: &str) -> Result<()> {
     }
     let choice = message(
         &format!(
-            "绑定后，登录 Windows 时会在后台运行。通过 HTTPS 上报 CPU、显卡、内存、网速、前台游戏编号和帧率。主群查询结果群内可见。\n\n{NOTICE}\n\n不上传窗口标题、进程名或文件路径，不提供远程控制。可在开始菜单更改设置或解绑。\n\n是　开启历史记录并获取设备码（默认）\n否　仅保留最新读数并获取设备码\n取消　退出"
+            "绑定后，登录 Windows 时会在后台运行。通过 HTTPS 上报 CPU、显卡、内存、网速、前台游戏编号（含 Steam 游戏）和帧率。主群成员可互查。后台自动检查并安装签名更新。\n\n{NOTICE}\n\n不上传窗口标题、进程名或文件路径，不提供远程控制。可在开始菜单更改设置或解绑。\n\n是　开启历史记录并获取设备码（默认）\n否　仅保留最新读数并获取设备码\n取消　退出"
         ),
         MB_YESNOCANCEL | MB_DEFBUTTON1,
     );

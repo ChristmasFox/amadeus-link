@@ -4,6 +4,8 @@
 mod app;
 #[cfg(test)]
 mod contract;
+#[cfg(any(windows, test))]
+mod update;
 use amadeus_collector::frames;
 #[cfg(windows)]
 mod https;

@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import tomllib
 import urllib.request
 
 NAME = "AmadeusCollector.exe"
@@ -18,8 +19,10 @@ dest.mkdir(mode=0o750,exist_ok=True)
 assert dest.resolve()==dest and dest.stat().st_uid==0
 os.chown(dest,0,gid)
 os.chmod(dest,0o750)
-target=dest/'AmadeusCollector.exe'
-assert all(p==target and p.is_file() and not p.is_symlink() for p in dest.iterdir())
+allowed={'AmadeusCollector.exe','release.bin'}
+assert sys.argv[3] in allowed
+target=dest/sys.argv[3]
+assert all(p.name in allowed and p.is_file() and not p.is_symlink() for p in dest.iterdir())
 data=sys.stdin.buffer.read(10485761)
 assert len(data)<=10485760 and hashlib.sha256(data).hexdigest()==sys.argv[2]
 with tempfile.NamedTemporaryFile(dir=root,delete=False) as f:
@@ -41,6 +44,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("installer", type=Path)
     parser.add_argument("--channel-file", type=Path, required=True)
+    parser.add_argument("--signing-key", type=Path, required=True)
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     channel = args.channel_file.read_text().strip()
@@ -57,14 +61,35 @@ def main():
             parser.error("Expected the group installer with production uploads")
     sha = hashlib.sha256(data).hexdigest()
     print("SHA256", sha, flush=True)
+    root = Path(__file__).resolve().parents[1] / "collector"
+    version = tomllib.loads((root / "Cargo.toml").read_text())["package"]["version"]
+    if channel.encode() not in worker or version.encode() not in worker:
+        parser.error("Installer channel or version mismatch")
+    message = (f"AmadeusCollector/windows-x64/group/v1\n{version}\n{len(data)}".encode()
+               + bytes.fromhex(sha))
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "signed"
+        path.write_bytes(message)
+        public = subprocess.check_output(["openssl", "pkey", "-in", args.signing_key,
+                                          "-pubout", "-outform", "DER"])[-32:]
+        if public != (root / "src/release.pub").read_bytes() or public not in worker:
+            parser.error("Signing key mismatch")
+        sig = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey",
+                                       args.signing_key, "-in", path])
+        if len(sig) != 64:
+            parser.error("Expected Ed25519 signature")
+    manifest = sig + message
+    args.installer.with_name("release.bin").write_bytes(manifest)
     if args.apply:
-        command = shlex.join(["sudo", "-n", "python3", "-I", "-c", REMOTE, channel, sha])
-        subprocess.run(["ssh", "amadeus-gateway", command], input=data, check=True)
-        url = f"https://share.nyannyan.top/share/collector-{channel}/{NAME}"
-        with urllib.request.urlopen(url, timeout=45) as response:
-            if response.geturl() != url or response.read(len(data)+1) != data:
-                raise SystemExit("Download did not match")
-        print(url)
+        for name, body in [(NAME, data), ("release.bin", manifest)]:
+            command = shlex.join(["sudo", "-n", "python3", "-I", "-c", REMOTE, channel,
+                                  hashlib.sha256(body).hexdigest(), name])
+            subprocess.run(["ssh", "amadeus-gateway", command], input=body, check=True)
+            url = f"https://share.nyannyan.top/share/collector-{channel}/{name}"
+            with urllib.request.urlopen(url, timeout=45) as response:
+                if response.geturl() != url or response.read(len(body)+1) != body:
+                    raise SystemExit("Download did not match")
+        print(f"https://share.nyannyan.top/share/collector-{channel}/{NAME}")
 
 
 if __name__ == "__main__":

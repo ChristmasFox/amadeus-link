@@ -54,6 +54,9 @@ impl Client {
             format!("Content-Type: application/json\r\nAuthorization: Bearer {token}\r\n")
                 .encode_utf16()
                 .collect();
+        Self::connect(&hostname, headers)
+    }
+    fn connect(hostname: &[u16], headers: Vec<u16>) -> Result<Self> {
         unsafe {
             let session = Handle::new(WinHttpOpen(
                 w!("AmadeusCollector/0.1"),
@@ -75,11 +78,25 @@ impl Client {
 
 impl Transport for Client {
     fn post(&self, route: &str, body: &[u8]) -> Result<Vec<u8>> {
-        let path: Vec<_> = format!("/v1/{route}").encode_utf16().chain([0]).collect();
+        self.request(&format!("/v1/{route}"), Some(body), 4096)
+    }
+}
+impl Client {
+    pub fn download(path: &str, limit: usize) -> Result<Vec<u8>> {
+        let host: Vec<_> = "share.nyannyan.top".encode_utf16().chain([0]).collect();
+        Self::connect(&host, Vec::new())?.request(path, None, limit)
+    }
+    fn request(&self, path: &str, payload: Option<&[u8]>, limit: usize) -> Result<Vec<u8>> {
+        let path: Vec<_> = path.encode_utf16().chain([0]).collect();
+        let body = payload.unwrap_or_default();
         unsafe {
             let request = Handle::new(WinHttpOpenRequest(
                 self.conn.0,
-                w!("POST"),
+                if payload.is_some() {
+                    w!("POST")
+                } else {
+                    w!("GET")
+                },
                 path.as_ptr(),
                 null(),
                 null(),
@@ -96,9 +113,17 @@ impl Transport for Client {
             ))?;
             check(WinHttpSendRequest(
                 h,
-                self.headers.as_ptr(),
+                if self.headers.is_empty() {
+                    null()
+                } else {
+                    self.headers.as_ptr()
+                },
                 self.headers.len() as u32,
-                body.as_ptr().cast(),
+                if body.is_empty() {
+                    null()
+                } else {
+                    body.as_ptr().cast()
+                },
                 body.len() as u32,
                 body.len() as u32,
                 0,
@@ -116,7 +141,7 @@ impl Transport for Client {
             if status != 200 {
                 return Err(Error::other(format!("HTTP {status}")));
             }
-            let mut data = [0u8; 4096];
+            let mut data = vec![0u8; limit + 1];
             let mut used = 0usize;
             while used < data.len() {
                 let mut read = 0;
@@ -127,7 +152,8 @@ impl Transport for Client {
                     &mut read,
                 ))?;
                 if read == 0 {
-                    return Ok(data[..used].to_vec());
+                    data.truncate(used);
+                    return Ok(data);
                 }
                 used += read as usize;
             }

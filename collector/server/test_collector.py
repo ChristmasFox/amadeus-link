@@ -65,6 +65,19 @@ class TestCollector(unittest.TestCase):
         self.assertEqual(self.post("/v1/confirm", {"challenge": claim["challenge"], "accept": True}),
                          {"state": "bound"})
 
+    def test_steam_catalog(self):
+        import sqlite3
+        self.bind()
+        db = sqlite3.connect(self.db.with_name("steam.sqlite"))
+        db.execute("CREATE TABLE games(id INTEGER PRIMARY KEY, title TEXT)")
+        db.execute("INSERT INTO games VALUES(123, 'Test Game')")
+        db.commit()
+        db.close()
+        for bad in (1000000124, 1000000123.5):
+            self.post("/v1/push", {"metrics": {"game_id": bad}}, 400)
+        self.post("/v1/push", {"metrics": {"game_id": 1000000123, "present_fps": 97}})
+        self.assertEqual(self.post("/internal/query", self.me)["gameTitle"], "Test Game")
+
     def test_device_directory_is_private_and_hides_claims(self):
         _, claim = self.claim()
         self.post("/internal/device", self.me, 404, server=self.public)

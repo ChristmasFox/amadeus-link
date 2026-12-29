@@ -5,7 +5,7 @@ Windows x64 个人版和群友版的维护仓库。两版使用 [Cargo.toml](col
 | 范围 | 个人版 | 群友版 |
 |---|---|---|
 | Rust 共用核心 | 硬件采样、前台游戏识别、PresentMon、帧时间、FPS、1% Low、P99 | 相同 |
-| 采集范围 | 固定目录、自定义规则和全屏候选，支持切出后显示上次读数 | 仅固定目录，前台切换后停止 |
+| 采集范围 | 固定目录、自定义规则和全屏候选，支持切出后显示上次读数 | 固定目录和 Steam 游戏索引，前台切换后停止 |
 | 运行 | Go 管理 Windows 服务、登录助手、桌面管道、ADLX 和局域网出口，Rust DLL 提供识别和帧采集 | Rust 用户进程经 HTTPS 主动上报，无远控 |
 | 温度 | 可选 C# 服务 | 可选 C# 子进程 |
 | 图表 | 现有 IBM 数据源 | 同一个 VictoriaMetrics 实例，独立 group_pc 标签，管理员面板 |
@@ -14,7 +14,7 @@ Windows x64 个人版和群友版的维护仓库。两版使用 [Cargo.toml](col
 
 参见[群友版](collector/README.md)、[安装包](collector/installer/README.md)、[接收端](collector/server/README.md)。个人版用 `python3 scripts/package-ibm5100.py --help` 查看参数。私有打包产物带本机监控端配置，仅用于本人设备。不要上传个人版或把部署密钥写入仓库。
 
-群友版构建后先做 Windows 静默升级、保留身份及卸载测试。使用 `python3 scripts/publish-group.py <安装包> --channel-file <仓库外的渠道文件>` 检查，追加 `--apply` 发布。渠道文件保存首次随机生成的 32 位十六进制值，此后复用。发布脚本只接受含生产接收域名的群友安装包，原子替换固定文件并完整下载校验。网关复用 Caddy 的 HTTPS 443，目录为 /var/lib/caddy/file-share/collector-渠道值。链接长期有效，持有者可下载。升级仍需用户运行安装包。
+群友版构建后先做 Windows 静默升级、保留身份及卸载测试。使用 `python3 scripts/publish-group.py <安装包> --channel-file <仓库外的渠道文件> --signing-key <仓库外的签名私钥>` 检查，追加 `--apply` 发布。渠道文件保存首次随机生成的 32 位十六进制值，此后复用。发布脚本只接受含生产接收域名的群友安装包，先替换安装包，再发布对应签名，两份文件均重新下载校验。网关复用 Caddy 的 HTTPS 443，目录为 /var/lib/caddy/file-share/collector-渠道值。链接长期有效，持有者可下载。0.1.5 及更早的群友版需要手动覆盖安装一次。0.1.6 起自动检查签名更新。
 
 ## 验证
 

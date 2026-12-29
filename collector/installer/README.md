@@ -10,6 +10,12 @@ AMADEUS_COLLECTOR_HOST=collector.example.invalid python3 installer/build.py --ou
 
 示例地址以 .invalid 结尾，生成仅供本地检测的安装包，禁用联网绑定和登录自启，正式打包时将其换成实际的 HTTPS 接收域名。构建脚本只接受不带端口、路径和协议的域名。输出文件必须位于仓库外且尚不存在。构建不签名，不发布安装包。
 
+## 正式包准备
+
+在已配置 STEAM_API_KEY_FILE 的环境用 node 运行 scripts/steam-games.cjs，标准输出保存到仓库外的 games.json。使用 python3 scripts/steam-index.py <games.json> <新建输出目录> 生成同批 steam.bin 和 steam.sqlite。发布前将数据库原子替换到接收端数据目录和历史读取端的 steam 目录，保留旧副本。前台游戏索引随版本重新生成，无需维护逐个游戏的规则。
+
+构建时 AMADEUS_STEAM_INDEX 指向 steam.bin，AMADEUS_UPDATE_CHANNEL 取自固定渠道文件。正式发布入口见仓库 README。签名文件由 64 字节 Ed25519 签名和被签消息组成。消息绑定群友版、目标平台、三段版本号、文件长度和 SHA-256。私钥仅在发布主机上保存，禁止放入构建载荷或仓库。首次发布或换钥前须核对内置公钥。
+
 ## 安装和维护
 
 - 程序安装到当前用户的 `%LOCALAPPDATA%\Programs\AmadeusCollector`，设备身份单独保存在 `%LOCALAPPDATA%\AmadeusCollector\state`。

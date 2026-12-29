@@ -68,6 +68,7 @@ def licenses(meta, dest):
         crate = Path(package["manifest_path"]).parent
         files = [f for f in crate.iterdir() if f.is_file() and
                  f.name.lower().startswith(("license", "copying"))]
+        files.extend(f for f in (crate / "LICENSES").glob("*") if f.is_file())
         if not files:
             raise ValueError(f"Missing license for {crate.name}")
         for f in files:
@@ -93,6 +94,9 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     endpoint(os.getenv("AMADEUS_COLLECTOR_HOST", ""))
+    if not os.environ["AMADEUS_COLLECTOR_HOST"].endswith(".invalid") and not re.fullmatch(
+            "[a-f0-9]{32}", os.getenv("AMADEUS_UPDATE_CHANNEL", "")):
+        parser.error("Set AMADEUS_UPDATE_CHANNEL from the private channel file")
     out = args.output.expanduser().resolve()
     if out.suffix.lower() != ".exe" or out.exists() or out.is_relative_to(ROOT.parent):
         parser.error("Choose a new .exe outside the repository")
@@ -109,6 +113,13 @@ def main():
         payload.mkdir()
         shutil.copyfile(Path(meta["target_directory"]) / TARGET / "release" / APP, payload / APP)
         check_gui(payload / APP)
+        if os.getenv("AMADEUS_STEAM_INDEX"):
+            index = Path(os.environ["AMADEUS_STEAM_INDEX"]).read_bytes()
+            if len(index) != 1250000 or int.from_bytes(index, "little").bit_count() < 100000:
+                parser.error("Incomplete Steam index")
+            (payload / "steam.bin").write_bytes(index)
+        elif not os.environ["AMADEUS_COLLECTOR_HOST"].endswith(".invalid"):
+            parser.error("Set AMADEUS_STEAM_INDEX")
         licenses(meta, payload / "licenses")
         presentmon(payload)
         sensors = payload / "sensors"

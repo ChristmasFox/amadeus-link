@@ -52,13 +52,13 @@ def person_key(body):
     return digest(person)
 
 
-def metrics_json(metrics, games):
+def metrics_json(metrics, games, steam=None):
     if not isinstance(metrics, dict) or not metrics:
         raise Failure()
     for key, value in metrics.items():
         if key not in LIMITS or type(value) not in (float, int) or not 0 <= value <= LIMITS[key]:
             raise Failure()
-        if key == "game_id" and value not in games:
+        if key == "game_id" and value not in games and not (steam and steam(value)):
             raise Failure()
     return json.dumps(metrics, separators=(",", ":"), allow_nan=False)
 
@@ -110,6 +110,17 @@ class Store:
                 device TEXT PRIMARY KEY REFERENCES devices(device) ON DELETE CASCADE,
                 alias TEXT UNIQUE NOT NULL)""")
 
+    def steam(self, value):
+        if not 1_000_000_000 < value < 1_010_000_000 or int(value) != value:
+            return None
+        path = Path(self.path).resolve().with_name("steam.sqlite")
+        try:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+                row = db.execute("SELECT title FROM games WHERE id=?", (int(value) - 1_000_000_000,)).fetchone()
+                return row[0] if row else None
+        except sqlite3.Error:
+            return None
+
     def run(self, path, body, device=None):
         if not isinstance(body, dict):
             raise Failure()
@@ -139,7 +150,7 @@ class Store:
                 raise Failure(409, "not_bound")
             if row["reported"] == now:
                 raise Failure(429, "rate_limit")
-            metrics = metrics_json(body["metrics"], self.games)
+            metrics = metrics_json(body["metrics"], self.games, self.steam)
             db.execute("UPDATE devices SET metrics=?, reported=? WHERE device=?", (metrics, now, device))
             if body.get("history") is True:
                 db.execute("INSERT INTO aliases VALUES(?,?) ON CONFLICT(device) DO NOTHING",
@@ -205,7 +216,8 @@ class Store:
         result = status(row)
         if row and row["metrics"]:
             result.update(metrics=json.loads(row["metrics"]), ageSeconds=max(0, now - row["reported"]))
-            game = self.titles.get(result["metrics"].get("game_id"))
+            gid = result["metrics"].get("game_id", 0)
+            game = self.titles.get(gid) or self.steam(gid)
             if game:
                 result["gameTitle"] = game
         return result

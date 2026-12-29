@@ -18,12 +18,12 @@ static GAMES: LazyLock<BTreeMap<String, u16>> = LazyLock::new(|| {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Game {
     pid: u32,
-    id: u16,
+    id: u32,
 }
 
 fn identify(pid: u32, exe: &str) -> Option<Game> {
     let id = *GAMES.get(&exe.to_ascii_lowercase())?;
-    (pid >= 8).then_some(Game { pid, id })
+    (pid >= 8).then_some(Game { pid, id: id.into() })
 }
 
 #[cfg(any(test, all(windows, feature = "personal")))]
@@ -306,6 +306,7 @@ mod desktop {
 
     pub struct Capture {
         focus: Option<Game>,
+        steam: crate::steam::windows::Cache,
         monitor: Option<Monitor>,
         retry: Instant,
     }
@@ -318,12 +319,15 @@ mod desktop {
         pub fn new() -> Self {
             Self {
                 focus: None,
+                steam: Default::default(),
                 monitor: None,
                 retry: Instant::now(),
             }
         }
         pub fn sample(&mut self, out: &mut Metrics) {
-            let current = foreground(|pid, name, _| identify(pid, name));
+            let current = foreground(|pid, name, _| {
+                identify(pid, name).or_else(|| self.steam.game(pid).map(|id| Game { pid, id }))
+            });
             if let Some(game) = current {
                 out.insert("game_id", game.id.into());
             }
