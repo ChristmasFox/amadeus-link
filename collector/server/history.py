@@ -7,8 +7,17 @@ import runpy
 import sqlite3
 import time
 from pathlib import Path
+from functools import lru_cache
 
-LIMITS = runpy.run_path(str(Path(__file__).with_name("collector.py")))["LIMITS"]
+API = runpy.run_path(str(Path(__file__).with_name("collector.py")))
+LIMITS = API["LIMITS"]
+CATALOG = json.loads(Path(os.getenv("COLLECTOR_CATALOG", API["CATALOG"])).read_text())
+STEAM = Path(__file__).with_name("steam.sqlite").resolve()
+
+
+@lru_cache(maxsize=512)
+def title(game_id):
+    return CATALOG.get(str(int(game_id)), {}).get("title") or API["steam_title"](game_id, STEAM)
 
 
 def encode(rows):
@@ -22,10 +31,16 @@ def encode(rows):
         for name, n in values.items():
             if name not in LIMITS or type(n) not in (int, float) or not 0 <= n <= LIMITS[name]:
                 raise ValueError("invalid metric")
+        # Only trusted local catalogs may produce labels. Never use client text.
+        if game := title(values.get("game_id", 0)):
+            if values.get("game_foreground") == 0:
+                game += " · Steam 运行中"
+            label = json.dumps(game, ensure_ascii=False)
+            lines.append(f'gamepc_game_info{{job="group_pc",instance="PC-{alias}",title={label}}} {stamp} {stamp*1000}\n')
         values["reported_seconds"] = stamp
         for name, n in values.items():
             lines.append(f'gamepc_{name}{{job="group_pc",instance="PC-{alias}"}} {n} {stamp*1000}\n')
-    return "".join(lines).encode("ascii")
+    return "".join(lines).encode("utf-8")
 
 
 def send(payload):

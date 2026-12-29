@@ -35,6 +35,16 @@ LIMITS = {
 }
 
 
+def steam_title(value, path):
+    if not 1_000_000_000 < value < 1_010_000_000 or int(value) != value:
+        return None
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+            row = db.execute("SELECT title FROM games WHERE id=?", (int(value) - 1_000_000_000,)).fetchone()
+            return row[0] if row else None
+    except sqlite3.Error:
+        return None
+
 class Failure(Exception):
     def __init__(self, status=400, error="invalid_request"):
         self.status, self.error = status, error
@@ -115,15 +125,7 @@ class Store:
                 version TEXT NOT NULL, reported INTEGER NOT NULL)""")
 
     def steam(self, value):
-        if not 1_000_000_000 < value < 1_010_000_000 or int(value) != value:
-            return None
-        path = Path(self.path).resolve().with_name("steam.sqlite")
-        try:
-            with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
-                row = db.execute("SELECT title FROM games WHERE id=?", (int(value) - 1_000_000_000,)).fetchone()
-                return row[0] if row else None
-        except sqlite3.Error:
-            return None
+        return steam_title(value, Path(self.path).resolve().with_name("steam.sqlite"))
 
     def run(self, path, body, device=None):
         if not isinstance(body, dict):

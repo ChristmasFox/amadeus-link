@@ -120,6 +120,23 @@ class TestCollector(unittest.TestCase):
         self.post("/internal/revoke", self.me)
         self.assertEqual(self.post("/internal/device", self.me), {"state": "unbound"})
 
+    def test_steam_label_is_generated_locally(self):
+        import history
+        from unittest.mock import patch
+        with patch.object(history, "STEAM", self.db.with_name("steam.sqlite")):
+            history.title.cache_clear()
+            import sqlite3
+            db = sqlite3.connect(history.STEAM)
+            db.execute("CREATE TABLE games(id INTEGER PRIMARY KEY, title TEXT)")
+            db.execute("INSERT INTO games VALUES(858, ?)", ('Test "星"',))
+            db.commit()
+            db.close()
+            raw = json.dumps({"game_id": 1000000858, "game_foreground": 0})
+            result = history.encode([(1, "a"*12, 123, raw)]).decode()
+            self.assertIn('title=' + json.dumps('Test "星" · Steam 运行中', ensure_ascii=False), result)
+            self.assertIn('gamepc_game_id', result)
+            history.title.cache_clear()
+
     def test_history_is_explicit_per_sample_and_isolated(self):
         import sqlite3
         from contextlib import closing

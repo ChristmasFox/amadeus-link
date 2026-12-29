@@ -5,7 +5,6 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-GAMES = json.loads((ROOT / "ibm5100/games.json").read_text())
 DS = {"type": "prometheus", "uid": "ano-ibm5100-vm"}
 VARIABLE = 'label_values(gamepc_reported_seconds{job="group_pc"}, instance)'
 PANELS = []
@@ -57,9 +56,14 @@ def device_variable(labels):
 
 def build(labels=None):
     PANELS.clear()
-    games = {k: {"text": g["title"]} for k, g in GAMES.items()}
     panel("距上报时间 · 24 小时内", [("样本年龄", "reported_seconds")], "s", 0, 0, 5, True)
-    panel("前台游戏", [("游戏", "game_id")], "none", 5, 0, 7, True, [{"type": "value", "options": games}])
+    panel("当前游戏", [("{{title}}", "game_info")], "none", 5, 0, 7, True)
+    info = PANELS[-1]
+    info["options"]["textMode"] = "name"
+    info["targets"][0]["expr"] = (
+        f'topk(1, last_over_time(gamepc_game_info{SELECTOR}[30s])) '
+        f'== on(instance) group_left() last_over_time(gamepc_reported_seconds{SELECTOR}[30s])'
+    )
     for i, (title, field, unit) in enumerate([
         ("FPS", "present_fps", "fps"), ("1% Low", "present_low_fps", "fps"),
         ("CPU 温度", "cpu_temperature_celsius", "celsius"), ("GPU 温度", "gpu_temperature_celsius", "celsius")

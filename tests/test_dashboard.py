@@ -14,7 +14,7 @@ class DashboardTest(unittest.TestCase):
         for panel in board["panels"]:
             for target in panel["targets"]:
                 selector = target["expr"].split("gamepc_")[1]
-                self.assertIn(selector.split("{")[0], {*limits, "reported_seconds"})
+                self.assertIn(selector.split("{")[0], {*limits, "reported_seconds", "game_info"})
                 self.assertIn('{job="group_pc",instance="$device"}', selector)
 
     def test_named_devices_keep_original_ids_and_dynamic_discovery(self):

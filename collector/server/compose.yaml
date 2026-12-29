@@ -44,7 +44,11 @@ services:
     mem_limit: 48m
     cpus: 0.25
     pids_limit: 12
+    environment:
+      COLLECTOR_CATALOG: /app/games.json
     volumes:
+      - ../../ibm5100/games.json:/app/games.json:ro
+      - ${COLLECTOR_DATA_DIR:?set private database directory}/steam.sqlite:/app/steam.sqlite:ro
       - ./history.py:/app/history.py:ro
       - ./collector.py:/app/collector.py:ro
       - ${COLLECTOR_DATA_DIR:?set private database directory}/history:/history
