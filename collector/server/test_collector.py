@@ -65,6 +65,21 @@ class TestCollector(unittest.TestCase):
         self.assertEqual(self.post("/v1/confirm", {"challenge": claim["challenge"], "accept": True}),
                          {"state": "bound"})
 
+    def test_device_directory_is_private_and_hides_claims(self):
+        _, claim = self.claim()
+        self.post("/internal/device", self.me, 404, server=self.public)
+        self.assertEqual(self.post("/internal/device", self.me), {"state": "unbound"})
+        self.post("/v1/confirm", {"challenge": claim["challenge"], "accept": True})
+        device = self.post("/internal/device", self.me)
+        self.assertEqual(set(device), {"state", "metrics", "historyAlias"})
+        self.assertIsNone(device["historyAlias"])
+        self.assertIn("present_fps", device["metrics"])
+        self.post("/v1/push", {"metrics": {"present_fps": 85}, "history": True})
+        self.assertRegex(self.post("/internal/device", self.me)["historyAlias"], "^[a-f0-9]{12}$")
+        self.assertEqual(self.post("/internal/device", self.other), {"state": "unbound"})
+        self.post("/internal/revoke", self.me)
+        self.assertEqual(self.post("/internal/device", self.me), {"state": "unbound"})
+
     def test_history_is_explicit_per_sample_and_isolated(self):
         import sqlite3
         from contextlib import closing

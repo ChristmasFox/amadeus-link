@@ -40,3 +40,5 @@ VPS 上的 Caddy 复用 HTTPS 443。将两个 frpc 片段分别合入 Lab 和 VP
 每份上报仅在 history 为 true 时进入历史队列。0.1.4 不传这个字段，维持原行为。各次绑定使用独立随机代号。数据目录下的 history 子目录需要与接收服务同属一个 UID，权限 0700。预先创建该目录再启动 Compose。队列与最新读数一起事务写入，最多保留 5 万条待传样本。故障重试可能重复写入相同时间戳，超过容量时移除最老的待传样本。
 
 Compose 的 history 容器只挂载队列和代码，使用 ano_internal 访问 VictoriaMetrics 的导入接口，限制为 0.25 核、48 MiB，不发布端口。持久化使用已有的 VictoriaMetrics 数据卷和 90 天保留策略。用 docker compose ps 和队列表 samples 的条数检查积压。回滚时先停止 history，再恢复备份的 compose.yaml 和接收器并重建，保留数据目录。
+
+`POST /internal/device` 按 Lab 验证的 personId 返回绑定状态、指标目录和当前绑定的历史代号。仅内部使用。待确认设备按未绑定处理，禁止把代号或验证信息转给聊天模型。

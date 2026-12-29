@@ -16,7 +16,7 @@ PAIR_SECONDS = 600
 SAMPLE_SECONDS = 600
 MAX_BODY = 4096
 PUBLIC = {"/v1/pair", "/v1/status", "/v1/confirm", "/v1/push", "/v1/reset"}
-PRIVATE = {"/internal/claim", "/internal/query", "/internal/revoke"}
+PRIVATE = {"/internal/device", "/internal/claim", "/internal/query", "/internal/revoke"}
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 CATALOG = Path(__file__).resolve().parent.parent.parent / "ibm5100" / "games.json"
 
@@ -193,6 +193,12 @@ class Store:
             raise Failure(404, "code_unavailable")
         if set(body) != {"personId"}:
             raise Failure()
+        if path == "/internal/device":
+            if not row or row["code"] is not None:
+                return {"state": "unbound"}
+            alias = db.execute("SELECT alias FROM aliases WHERE device=?", (row["device"],)).fetchone()
+            return {"state": "bound", "historyAlias": alias[0] if alias else None,
+                    "metrics": sorted(LIMITS)}
         if path == "/internal/revoke":
             db.execute("DELETE FROM devices WHERE person=?", (person,))
             return {"state": "unbound"}
