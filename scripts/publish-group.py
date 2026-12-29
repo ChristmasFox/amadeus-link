@@ -38,6 +38,13 @@ finally:
 """
 
 
+def validate_manifest(manifest, version, installer):
+    expected = f"AmadeusCollector/windows-x64/group/v1\n{version}\n{len(installer)}".encode()
+    if (len(manifest) != 64 + len(expected) + 32 or manifest[64:-32] != expected
+            or manifest[-32:] != hashlib.sha256(installer).digest()):
+        raise ValueError("Signed update metadata does not match the installer")
+
+
 def main():
     import shlex
     parser = argparse.ArgumentParser(description=__doc__)
@@ -58,24 +65,23 @@ def main():
         worker = subprocess.check_output(["7z", "x", "-so", setup, "$INSTDIR.next/amadeus-collector.exe"])
         if not worker.startswith(b"MZ") or b"share.nyannyan.top" not in worker:
             parser.error("Expected the group installer with production uploads")
-    sha = hashlib.sha256(data).hexdigest()
-    print("SHA256", sha, flush=True)
+    print("SHA256", hashlib.sha256(data).hexdigest(), flush=True)
     root = Path(__file__).resolve().parents[1] / "collector"
     subprocess.run(["bash", root.parent / "scripts/amadeus-version.sh", "check"], check=True)
     version = (root.parent / "VERSION").read_text().strip()
     if args.apply:
         def git(*parts):
             return subprocess.check_output(["git", *parts], cwd=root.parent, text=True).strip()
-        sha = git("rev-parse", "HEAD")
+        source_sha = git("rev-parse", "HEAD")
         if (git("status", "--porcelain") or git("log", "-1", "--format=%s") != f"chore(collector): release v{version}"
                 or len(git("rev-list", "--parents", "-1", "HEAD").split()) != 2
                 or set(git("diff", "--name-only", "HEAD^", "HEAD").splitlines()) != {"VERSION", "RELEASE_NOTES.md"}
-                or git("ls-remote", "origin", "refs/heads/main").split()[0] != sha):
+                or git("ls-remote", "origin", "refs/heads/main").split()[0] != source_sha):
             parser.error("Expected a clean formal release at origin/main")
     if channel.encode() not in worker or version.encode() not in worker:
         parser.error("Installer channel or version mismatch")
     message = (f"AmadeusCollector/windows-x64/group/v1\n{version}\n{len(data)}".encode()
-               + bytes.fromhex(sha))
+               + hashlib.sha256(data).digest())
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "signed"
         path.write_bytes(message)
@@ -88,8 +94,17 @@ def main():
         if len(sig) != 64:
             parser.error("Expected Ed25519 signature")
     manifest = sig + message
+    validate_manifest(manifest, version, data)
     args.installer.with_name("release.bin").write_bytes(manifest)
     if args.apply:
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            (stage / NAME).write_bytes(data)
+            (stage / "release.bin").write_bytes(manifest)
+            subprocess.run(["cargo", "test", "--locked", "--bin", "amadeus-collector",
+                            "update::tests::published_file", "--", "--exact"], cwd=root,
+                           env=dict(os.environ, AMADEUS_VERIFY_RELEASE=tmp), check=True)
         for name, body in [(NAME, data), ("release.bin", manifest)]:
             command = shlex.join(["sudo", "-n", "python3", "-I", "-c", REMOTE, channel,
                                   hashlib.sha256(body).hexdigest(), name])
