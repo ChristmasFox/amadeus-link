@@ -1,6 +1,15 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    println!("cargo:rerun-if-changed=../VERSION");
+    let version = include_str!("../VERSION").trim();
+    assert!(
+        version.split('.').count() == 3
+            && version
+                .split('.')
+                .all(|n| n.parse::<u32>().is_ok_and(|v| v.to_string() == n))
+    );
+    println!("cargo:rustc-env=AMADEUS_VERSION={version}");
     println!("cargo:rerun-if-changed=src/manage.rc");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

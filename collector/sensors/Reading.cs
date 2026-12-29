@@ -21,6 +21,8 @@ internal sealed class Reading
         }
     }
 
+    internal bool HasTemperature => temperature > 0;
+
     internal void CpuPower(string name, float value)
     {
         if ((name == "Package" || name == "CPU Package") && value > 0 && value <= 1000)

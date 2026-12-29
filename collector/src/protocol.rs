@@ -60,7 +60,7 @@ pub trait Transport {
             "metrics": metrics,
             "history": history,
             "fpsDiagnostic": fps.json(),
-            "collectorVersion": env!("CARGO_PKG_VERSION")
+            "collectorVersion": env!("AMADEUS_VERSION")
         });
         if self.call("push", payload)? != State::Bound {
             return Err(Error::other("unbound"));
@@ -139,7 +139,7 @@ mod tests {
             if accept {
                 flow.push((
                     "push",
-                    json!({"metrics":{"cpu_busy_percent":20.0},"history":true,"fpsDiagnostic":{"status":"idle"},"collectorVersion":env!("CARGO_PKG_VERSION")}),
+                    json!({"metrics":{"cpu_busy_percent":20.0},"history":true,"fpsDiagnostic":{"status":"idle"},"collectorVersion":env!("AMADEUS_VERSION")}),
                     bound,
                 ));
             }

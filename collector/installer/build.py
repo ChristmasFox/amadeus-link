@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import struct
 import subprocess
@@ -75,6 +76,40 @@ def licenses(meta, dest):
             shutil.copyfile(f, dest / f"{crate.name}-{f.name}.txt")
 
 
+def access_helper(stage, payload):
+    # Compile only the installer. User-writable files are never elevated as service payloads.
+    source = stage / "access"
+    source.mkdir()
+    ibm = ROOT.parent / "ibm5100"
+    for name in ("go.mod", "go.sum"):
+        shutil.copyfile(ibm / name, source / name)
+    entry = ROOT / "installer/access/access_windows.go"
+    shutil.copyfile(entry, source / entry.name)
+    bundle = source / "bundle"
+    shutil.copytree(payload / "sensors", bundle)
+    tools = Path(os.environ["AMADEUS_IBM_TOOLS"])
+    spec = runpy.run_path(str(ROOT.parent / "scripts/package-ibm5100.py"))
+    for name in (spec["DRIVER"], "PawnIO-COPYING.txt"):
+        if digest(tools / name) != spec["INPUTS"][name]:
+            raise ValueError(f"Invalid PawnIO component: {name}")
+        shutil.copyfile(tools / name, bundle / name)
+    shutil.copyfile(bundle / "PawnIO-COPYING.txt", payload / "licenses/PawnIO.txt")
+    env = dict(os.environ, GOOS="windows", GOARCH="amd64", CGO_ENABLED="0", GOWORK="off")
+    helper = payload / "CollectorAccess.exe"
+    subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-ldflags=-s -w -H=windowsgui",
+                    "-o", helper, "."], cwd=source, env=env, check=True)
+    check_gui(helper)
+    for module in ("golang.org/x/sys",):
+        path = subprocess.check_output(["go", "list", "-m", "-f", "{{.Dir}}", module],
+                                       cwd=source, env=env, text=True).strip()
+        shutil.copyfile(Path(path) / "LICENSE", payload / "licenses/x-sys.txt")
+    root = subprocess.check_output(["go", "env", "GOROOT"], cwd=source, env=env, text=True).strip()
+    license_file = Path(root) / "LICENSE"
+    if not license_file.is_file():
+        license_file = Path(root).parent / "LICENSE"
+    shutil.copyfile(license_file, payload / "licenses/Go.txt")
+
+
 def package(stage, version):
     shutil.copyfile(ROOT / "installer/setup.nsi", stage / "setup.nsi")
     options = ["-DLOCAL_TEST"] if os.environ["AMADEUS_COLLECTOR_HOST"].endswith(".invalid") else []
@@ -104,7 +139,7 @@ def main():
                    cwd=ROOT, check=True)
     meta = json.loads(subprocess.check_output(["cargo", "metadata", "--locked",
                                               "--format-version", "1"], cwd=ROOT))
-    version = next(p["version"] for p in meta["packages"] if p["id"] == meta["resolve"]["root"])
+    version = (ROOT.parent / "VERSION").read_text().strip()
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         parser.error("Installer requires a numeric three-part version")
     with tempfile.TemporaryDirectory() as td:
@@ -125,6 +160,8 @@ def main():
         sensors = payload / "sensors"
         subprocess.run([ROOT / "sensors/build.sh", sensors], check=True, cwd=ROOT)
         check_gui(sensors / "AmadeusSensors.exe")
+        if not os.environ["AMADEUS_COLLECTOR_HOST"].endswith(".invalid"):
+            access_helper(stage, payload)
         exe = package(stage, version)
         with out.open("xb") as output:
             os.fchmod(output.fileno(), 0o600)

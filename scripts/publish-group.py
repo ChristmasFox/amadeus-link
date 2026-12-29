@@ -5,7 +5,6 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-import tomllib
 import urllib.request
 
 NAME = "AmadeusCollector.exe"
@@ -62,7 +61,17 @@ def main():
     sha = hashlib.sha256(data).hexdigest()
     print("SHA256", sha, flush=True)
     root = Path(__file__).resolve().parents[1] / "collector"
-    version = tomllib.loads((root / "Cargo.toml").read_text())["package"]["version"]
+    subprocess.run(["bash", root.parent / "scripts/amadeus-version.sh", "check"], check=True)
+    version = (root.parent / "VERSION").read_text().strip()
+    if args.apply:
+        def git(*parts):
+            return subprocess.check_output(["git", *parts], cwd=root.parent, text=True).strip()
+        sha = git("rev-parse", "HEAD")
+        if (git("status", "--porcelain") or git("log", "-1", "--format=%s") != f"chore(collector): release v{version}"
+                or len(git("rev-list", "--parents", "-1", "HEAD").split()) != 2
+                or set(git("diff", "--name-only", "HEAD^", "HEAD").splitlines()) != {"VERSION", "RELEASE_NOTES.md"}
+                or git("ls-remote", "origin", "refs/heads/main").split()[0] != sha):
+            parser.error("Expected a clean formal release at origin/main")
     if channel.encode() not in worker or version.encode() not in worker:
         parser.error("Installer channel or version mismatch")
     message = (f"AmadeusCollector/windows-x64/group/v1\n{version}\n{len(data)}".encode()

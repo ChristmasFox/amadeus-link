@@ -120,7 +120,7 @@ def main():
         rust = stage / "target" / target / "release" / "amadeus-collector.exe"
         metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1"],
                                                        cwd=collector))
-        version = next(p["version"] for p in metadata["packages"] if p["id"] == metadata["resolve"]["root"])
+        version = (ROOT / "VERSION").read_text().strip()
         core = rust.with_name("amadeus_collector.dll")
         notices = stage / "rust-notices"
         runpy.run_path(str(collector / "installer/build.py"))["licenses"](metadata, notices)

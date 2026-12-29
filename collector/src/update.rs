@@ -84,7 +84,7 @@ pub fn attempt(
     let data =
         Client::download(&format!("{root}/release.bin"), 512).inspect_err(|_| mark("network"))?;
     let Some(release) =
-        verify(&data, PUBLIC, env!("CARGO_PKG_VERSION")).inspect_err(|_| mark("invalid"))?
+        verify(&data, PUBLIC, env!("AMADEUS_VERSION")).inspect_err(|_| mark("invalid"))?
     else {
         mark("current");
         return Ok(Outcome::Current);
@@ -148,7 +148,7 @@ fn decode_update(value: &str, age: u64) -> usize {
         "install_failed" => 8,
         "cancelled" => 9,
         v if version(v).is_some() => {
-            if v == env!("CARGO_PKG_VERSION") {
+            if v == env!("AMADEUS_VERSION") {
                 10
             } else if age <= 180 {
                 11
@@ -224,7 +224,7 @@ mod tests {
     fn pending_is_not_success_until_version_matches() {
         assert_eq!(decode_update("99.0.0", 1), 11);
         assert_eq!(decode_update("99.0.0", 181), 12);
-        assert_eq!(decode_update(env!("CARGO_PKG_VERSION"), 1), 10);
+        assert_eq!(decode_update(env!("AMADEUS_VERSION"), 1), 10);
         assert_eq!(decode_update("invalid", 1), 4);
     }
     #[test]
@@ -240,7 +240,7 @@ mod tests {
                     .matches(&file)
             );
             assert!(
-                verify(&raw, PUBLIC, env!("CARGO_PKG_VERSION"))
+                verify(&raw, PUBLIC, env!("AMADEUS_VERSION"))
                     .unwrap()
                     .is_none()
             );

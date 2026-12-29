@@ -153,6 +153,11 @@ Section
     ${If} ${Silent}
       Exec '"$INSTDIR\${EXE}" --background'
     ${Else}
+      ExecWait '"$INSTDIR\CollectorAccess.exe" configure' $1
+      ${If} ${Errors}
+        MessageBox MB_OK "权限配置未能启动。可稍后从管理窗口重试。"
+      ${EndIf}
+      ClearErrors
       Exec '"$INSTDIR\${EXE}" --installed'
     ${EndIf}
     ${If} ${Errors}
@@ -162,6 +167,20 @@ Section
 SectionEnd
 
 Section "Uninstall"
+!ifndef LOCAL_TEST
+  ReadRegStr $0 HKLM "Software\AmadeusCollectorCpu" "Owner"
+  ${If} $0 != ""
+    ${If} ${Silent}
+      !insertmacro Fail "请交互卸载，以确认移除已授权的温度服务及性能日志权限。"
+    ${EndIf}
+    ClearErrors
+    ExecWait '"$INSTDIR\CollectorAccess.exe" remove' $1
+    ${If} ${Errors}
+    ${OrIf} $1 != 0
+      !insertmacro Fail "未完成权限清理，已取消卸载。"
+    ${EndIf}
+  ${EndIf}
+!endif
   !insertmacro Stop
   MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "同时解绑这台电脑并清除设备身份？选择“否”可在重装后继续使用原绑定。" /SD IDNO IDNO keep
   ClearErrors

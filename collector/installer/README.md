@@ -1,6 +1,6 @@
 # Windows x64 用户安装包
 
-在 Apple Silicon 的 collector 目录构建。需要 Python 3.11、curl、Rust 工具链及其 Windows GNU 目标、MinGW-w64、NSIS 3 和 7z。脚本从 Cargo 元数据读取版本，校验 PresentMon 2.6.1、传感器依赖和两个无控制台程序的格式。构建完成后自动解压，逐文件核对安装包中的内容。
+在 Apple Silicon 的 collector 目录构建。需要 Python 3.11、curl、Rust 工具链及其 Windows GNU 目标、MinGW-w64、NSIS 3 和 7z。脚本从根目录 VERSION 读取产品版本，校验 PresentMon 2.6.1、传感器依赖和两个无控制台程序的格式。构建完成后自动解压，逐文件核对安装包中的内容。
 
 ```sh
 brew install mingw-w64 makensis p7zip
@@ -29,3 +29,11 @@ AMADEUS_COLLECTOR_HOST=collector.example.invalid python3 installer/build.py --ou
 在测试账户依次检查首装、同版修复、升级、禁止降级、登录启动、保留绑定重装和主动解绑。每次都应只有一个后台实例，不出现控制台。另在有旧版的 IBM 上确认没有新登录项，旧服务持续运行。构建时的解包校验不能代替这些运行时检查。
 
 0.1.9 的群友版管理窗口显示最近一次成功上报的帧率、温度及更新状态。点击「检查更新」可立即检查，确认后安装，自动检查仍在后台运行。目标版本实际启动后才显示已更新。若 3 分钟内仍在使用原版本，显示未确认安装成功。单次启动失败或校验失败不会卸载当前程序。Windows 交叉编译需要 windres，MSVC 构建需要资源编译器 rc.exe。
+
+## 配置温度和帧率权限
+
+双击正式安装包，或从开始菜单打开采集器，点「配置权限」。选择跳过或取消 UAC 时仍能使用普通采集。后台静默升级与登录启动跳过权限向导。首次加入性能日志用户组后请注销再登录，帧率需实际进入游戏后核实。
+
+权限向导校验桌面账号，只为该账号配置本地性能日志组。确认后在受保护的 Program Files 目录安装独立 CPU 读取组件。缺少 PawnIO 时单独确认驱动安装，未安装驱动则跳过服务注册。已注册的服务随系统自动启动，只通过本机只读共享内存提供 CPU 温度和功耗。卸载时按安装记录清理服务和本次新增的组成员资格，保留原有权限及独立安装的驱动。取消清理则取消卸载。
+
+正式构建另需 Go 工具链，设置 AMADEUS_IBM_TOOLS 指向包含 PawnIO_setup.exe 和 PawnIO-COPYING.txt 的已核验目录。构建使用个人版固定摘要，驱动安装前还需通过 Windows 签名校验。

@@ -1,13 +1,13 @@
 # Amadeus Collector
 
-Windows x64 个人版和群友版的维护仓库。两版使用 [Cargo.toml](collector/Cargo.toml) 中的版本，个人版另有内部构建编号。旧版 amadeus-home 的采集器目录是迁移前快照，WhatsApp 身份、工具和 IBM 控制仍由 Lab 管理。
+Windows x64 个人版和群友版的维护仓库。两版使用 [VERSION](VERSION) 中的版本，个人版另有内部构建编号。旧版 amadeus-home 的采集器目录是迁移前快照，WhatsApp 身份、工具和 IBM 控制仍由 Lab 管理。
 
 | 范围 | 个人版 | 群友版 |
 |---|---|---|
 | Rust 共用核心 | 硬件采样、前台游戏识别、PresentMon、帧时间、FPS、1% Low、P99 | 相同 |
 | 采集范围 | 固定目录、自定义规则和全屏候选，支持切出后显示上次读数 | 固定目录和 Steam 游戏索引，切出后仅保留 Steam 可确认的运行状态 |
 | 运行 | Go 管理 Windows 服务、登录助手、桌面管道、ADLX 和局域网出口，Rust DLL 提供识别和帧采集 | Rust 用户进程经 HTTPS 主动上报，无远控 |
-| 温度 | 可选 C# 服务 | 可选 C# 子进程 |
+| 温度 | 可选 C# 服务 | C# 子进程和可选的只读 CPU 服务 |
 | 图表 | 现有 IBM 数据源 | 同一个 VictoriaMetrics 实例，独立 group_pc 标签，管理员面板 |
 
 ## 使用和发布
@@ -15,6 +15,12 @@ Windows x64 个人版和群友版的维护仓库。两版使用 [Cargo.toml](col
 参见[群友版](collector/README.md)、[安装包](collector/installer/README.md)、[接收端](collector/server/README.md)。个人版用 `python3 scripts/package-ibm5100.py --help` 查看参数。私有打包产物带本机监控端配置，仅用于本人设备。不要上传个人版或把部署密钥写入仓库。
 
 群友版构建后先做 Windows 静默升级、保留身份及卸载测试。使用 `python3 scripts/publish-group.py <安装包> --channel-file <仓库外的渠道文件> --signing-key <仓库外的签名私钥>` 检查，追加 `--apply` 发布。渠道文件保存首次随机生成的 32 位十六进制值，此后复用。发布脚本只接受含生产接收域名的群友安装包，先替换安装包，再发布对应签名，两份文件均重新下载校验。网关复用 Caddy 的 HTTPS 443，目录为 /var/lib/caddy/file-share/collector-渠道值。链接长期有效，持有者可下载。0.1.5 及更早的群友版需要手动覆盖安装一次。0.1.6 起自动检查签名更新。
+
+## 版本管理
+
+产品版本只读取根目录 VERSION。Cargo 包为内部组件，保留 0.0.0 且禁止发布到 crates.io。候选构建用提交 SHA 区分，正式发布前在已验证的 main 上执行 `bash scripts/amadeus-version.sh bump patch`。补丁位满十进一，例如 0.1.9 到 0.2.0。次版本和主版本分别用 minor 和 major。
+
+RELEASE_NOTES.md 只写本次中文说明，按新功能、修复、其它变更排列。用 `bash scripts/amadeus-version.sh check` 验证。正式提交只包含 VERSION 和 RELEASE_NOTES.md，标题为 `chore(collector): release vX.Y.Z`，单父提交。验证后同步 main，发布并回下载验签，核对同一 SHA 的 `collector/vX.Y.Z` 标签和私有 GitHub Release。保留原下载渠道和上一版可回滚副本。产品仓库独立发布，不触发 Lab 部署。
 
 ## 验证
 

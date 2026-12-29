@@ -77,7 +77,7 @@ fn rust_to_python_with_disposable_http_listeners() {
         }
         client.push(&metrics, true, diagnostic).unwrap();
         let sample = client.group("query", json!({}));
-        assert_eq!(sample["collectorVersion"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(sample["collectorVersion"], env!("AMADEUS_VERSION"));
         assert_eq!(sample["fpsDiagnostic"], diagnostic.json());
         if diagnostic.status == "etw_denied" {
             assert_eq!(sample["fpsReason"], "ETW 跟踪会话访问被拒绝");

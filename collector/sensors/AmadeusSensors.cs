@@ -74,6 +74,17 @@ internal static class AmadeusSensors
             }
             catch (Exception) { return 4; }
         }
+        if (args.Length == 1 && args[0] == "--probe-feed")
+        {
+            for (int i = 0; i < 12; i++)
+            {
+                var sample = new Reading();
+                CpuFeed.Read(sample);
+                if (sample.HasTemperature) return 0;
+                Thread.Sleep(500);
+            }
+            return 4;
+        }
         if (args.Length != 0) return 2;
         IntPtr output = GetStdHandle(-11);
         if (GetFileType(output) != 3) return 2;

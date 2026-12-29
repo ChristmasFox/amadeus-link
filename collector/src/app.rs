@@ -17,8 +17,9 @@ use std::{
 };
 use windows_sys::Win32::{System::Threading::CREATE_NO_WINDOW, UI::WindowsAndMessaging::*};
 
-const TITLE: &str = concat!("Amadeus Collector · 群友版 ", env!("CARGO_PKG_VERSION"));
+const TITLE: &str = concat!("Amadeus Collector · 群友版 ", env!("AMADEUS_VERSION"));
 const UPDATE: i32 = 1010;
+const ACCESS: i32 = 1012;
 
 unsafe extern "system" fn dialog_proc(
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -32,7 +33,7 @@ unsafe extern "system" fn dialog_proc(
             SetWindowTextW(hwnd, title.as_ptr());
             SetDlgItemTextW(hwnd, 1011, l as *const u16);
         },
-        WM_COMMAND if matches!(w as i32, IDYES | IDNO | IDCANCEL | UPDATE) => unsafe {
+        WM_COMMAND if matches!(w as i32, IDYES | IDNO | IDCANCEL | UPDATE | ACCESS) => unsafe {
             EndDialog(hwnd, w as isize);
         },
         WM_CLOSE => unsafe {
@@ -344,6 +345,19 @@ fn run(mode: &str) -> Result<()> {
         match manage(&format!(
             "已连接 · 已绑定 · 历史记录{state}。\r\n{health}\r\n\r\n{NOTICE}"
         ))? {
+            ACCESS => {
+                let helper = std::env::current_exe()?.with_file_name("CollectorAccess.exe");
+                let status = Command::new(helper)
+                    .arg("configure")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                if status.is_err() {
+                    message("无法启动权限配置，请重新下载安装包修复。", MB_OK);
+                }
+            }
             UPDATE => {
                 // The installer invokes --stop, which takes manage.lock itself.
                 drop(_manager);
