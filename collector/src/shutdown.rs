@@ -1,4 +1,4 @@
-// One normal Windows shutdown, never an arbitrary executable or argument.
+// One hybrid Windows shutdown, never an arbitrary executable or argument.
 use serde_json::Value;
 
 fn hex64(s: &str) -> bool {
@@ -65,6 +65,9 @@ fn matches_adapter(expected: &str) -> bool {
     }
 }
 
+#[cfg(any(windows, test))]
+const SHUTDOWN_ARGS: [&str; 4] = ["/s", "/hybrid", "/t", "0"];
+
 #[cfg(windows)]
 pub fn request(adapter: &str) -> bool {
     use std::{
@@ -89,7 +92,7 @@ pub fn request(adapter: &str) -> bool {
     let path = PathBuf::from(dir).join("shutdown.exe");
     path.is_absolute()
         && Command::new(path)
-            .args(["/s", "/t", "0"])
+            .args(SHUTDOWN_ARGS)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -101,6 +104,11 @@ pub fn request(adapter: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn immediate_hybrid_shutdown_without_force() {
+        assert_eq!(SHUTDOWN_ARGS, ["/s", "/hybrid", "/t", "0"]);
+    }
+
     #[test]
     fn only_fresh_matching_reply() {
         let nonce = "a".repeat(64);
