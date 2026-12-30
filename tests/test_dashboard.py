@@ -43,15 +43,41 @@ class DashboardTest(unittest.TestCase):
         admin = module["admin"](labels)
         self.assertNotEqual(public["uid"], admin["uid"])
         self.assertFalse(public["templating"]["list"])
-        self.assertEqual(len(public["panels"]), 7)
+        self.assertEqual(len(public["panels"]), 10)
         self.assertEqual(len(admin["panels"]), 30)
-        summary, *charts = public["panels"]
+        summary, *panels = public["panels"]
+        charts = [p for p in panels if p["type"] == "timeseries"]
         self.assertEqual(summary["type"], "table")
         self.assertEqual(summary["fieldConfig"]["defaults"]["noValue"], "—")
         self.assertEqual(summary["transformations"][0]["options"]["valueLabel"], "metric")
-        self.assertEqual([chart["title"] for chart in charts[:3]], ["CPU 负载", "GPU 负载", "内存占用"])
-        self.assertEqual(len(charts[3]["targets"]), 6)
-        self.assertEqual([chart["title"] for chart in charts[-2:]], ["FPS", "1% Low"])
+        self.assertEqual([c["title"] for c in charts[:5]], ["FPS · 游戏帧率", "1% Low · 低帧表现", "CPU 负载", "GPU 负载", "内存占用"])
+        self.assertEqual([c["id"] for c in charts], [6, 7, 2, 3, 4, 10, 5])
+        self.assertEqual([c["title"] for c in charts[-2:]], ["CPU 温度", "GPU 温度"])
+        self.assertEqual(summary["options"]["frozenColumns"], 1)
+        occupied = set()
+        for item in public["panels"]:
+            pos = item["gridPos"]
+            self.assertLessEqual(pos["x"] + pos["w"], 24)
+            cells = {(pos["x"] + i, pos["y"] + j) for i in range(pos["w"]) for j in range(pos["h"])}
+            self.assertFalse(occupied & cells)
+            occupied.update(cells)
+        for chart in charts:
+            self.assertEqual([t["legendFormat"] for t in chart["targets"]], ["Owner", "Alice", "Bob"])
+            self.assertEqual(chart["fieldConfig"]["overrides"], charts[0]["fieldConfig"]["overrides"])
+        for chart, table in zip(charts[:2], panels[2:4]):
+            self.assertTrue(chart["options"]["legend"]["showLegend"])
+            self.assertEqual(table["targets"], chart["targets"])
+            reduce, organize = table["transformations"]
+            self.assertEqual(reduce["options"]["reducers"], ["lastNotNull", "mean"])
+            self.assertEqual(organize["options"]["renameByName"],
+                             {"Field": chart["title"].split(" · ")[0], "Last *": "最近值", "Mean": "平均值"})
+            self.assertEqual(table["gridPos"]["y"] + table["gridPos"]["h"], charts[2]["gridPos"]["y"])
+        order = summary["transformations"][-1]["options"]["indexByName"]
+        self.assertEqual([order[key] for key in ("FPS", "1% Low", "平均 FPS · 5m", "CPU 负载")], [1, 2, 3, 6])
+        expr = summary["targets"][0]["expr"]
+        self.assertEqual(expr.count("avg_over_time(ibm5100_present_fps"), 1)
+        self.assertEqual(expr.count("avg_over_time(gamepc_present_fps"), 2)
+        self.assertEqual(expr.count("[5m]"), 3)
         for member in ("Owner", *labels.values()):
             self.assertIn(f'"member", "{member}"', summary["targets"][0]["expr"])
         for p in public["panels"]:
