@@ -49,6 +49,12 @@ LoadLanguageFile "${NSISDIR}\Contrib\Language files\SimpChinese.nlf"
 
 Function .onInit
   !insertmacro Initialize
+  !ifndef LOCAL_TEST
+    ${IfNot} ${Silent}
+      MessageBox MB_OKCANCEL|MB_ICONINFORMATION "本版默认支持绑定本人通过 Kurisu 请求正常关机。仅对单独授权且网卡匹配的设备生效，收到本人明确请求后不再确认。可以在采集器管理窗口关闭此功能。" IDOK +2
+      Abort
+    ${EndIf}
+  !endif
   ReadRegStr $0 HKCU "${UNINSTALL}" "DisplayVersion"
   ${If} $0 != ""
     ${VersionCompare} "$0" "${VERSION}" $1

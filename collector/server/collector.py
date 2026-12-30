@@ -16,7 +16,7 @@ PAIR_SECONDS = 600
 SAMPLE_SECONDS = 600
 MAX_BODY = 4096
 PUBLIC = {"/v1/pair", "/v1/status", "/v1/confirm", "/v1/push", "/v1/reset"}
-PRIVATE = {"/internal/device", "/internal/claim", "/internal/query", "/internal/revoke"}
+PRIVATE = {"/internal/shutdown", "/internal/device", "/internal/claim", "/internal/query", "/internal/revoke"}
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 CATALOG = Path(__file__).resolve().parent.parent.parent / "ibm5100" / "games.json"
 
@@ -134,9 +134,83 @@ def status(row):
     return {"state": "pending", "code": row["code"]}
 
 
+def hex64(value):
+    return isinstance(value, str) and bool(re.fullmatch("[0-9a-f]{64}", value))
+
+
+def power_policy(path):
+    try:
+        if path.stat().st_mode & 0o077:
+            return None
+        data = json.loads(path.read_bytes())
+        if isinstance(data, dict) and all(hex64(data.get(k)) for k in ("key", "person", "device", "adapter")):
+            return data
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def shutdown_request(db, policy, body, now):
+    if not policy:
+        raise Failure(403, "disabled")
+    if (set(body) != {"op", "at", "id", "mac"} or body["op"] not in ("submit", "receipt")
+            or type(body["at"]) is not int or abs(now*1000-body["at"]) > 8000
+            or not hex64(body["id"]) or not hex64(body["mac"])):
+        raise Failure()
+    op, uid = body["op"], body["id"]
+    prefix = f"collector-pc-v1:{op}:{uid}:{body['at']}"
+
+    def sign(value):
+        return hmac.new(policy["key"].encode(), value.encode(), hashlib.sha256).hexdigest()
+
+    if not hmac.compare_digest(sign(prefix), body["mac"]):
+        raise Failure(403, "denied")
+
+    def reply(state):
+        return {"status": state, "mac": sign(prefix + ":" + state)}
+
+    device = policy["device"]
+    job = db.execute("SELECT * FROM shutdown_jobs WHERE id=? AND device=?", (uid, device)).fetchone()
+    if job:
+        if job["state"] == "queued" and job["expires"] <= now:
+            return reply("expired")
+        return reply(job["state"])
+    if op == "receipt":
+        return reply("unknown")
+    ready = db.execute("""SELECT 1 FROM devices JOIN shutdown_ready USING(device)
+                          WHERE device=? AND person=? AND code IS NULL AND last_seen BETWEEN ? AND ?""",
+                       (device, policy["person"], now-15, now)).fetchone()
+    if not ready:
+        return reply("no_shutdown")
+    if db.execute("SELECT 1 FROM shutdown_jobs WHERE expires>?", (now-75,)).fetchone():
+        return reply("busy")
+    db.execute("INSERT INTO shutdown_jobs VALUES(?,?,?,?)", (uid, device, now+15, "queued"))
+    return reply("queued")
+
+
+def power_push(db, policy, row, nonce, now):
+    result = {"state": "bound"}
+    device = row["device"]
+    if nonce is not None and not hex64(nonce):
+        raise Failure()
+    if not policy or device != policy["device"] or policy["person"] != row["person"] or not nonce:
+        db.execute("DELETE FROM shutdown_ready WHERE device=?", (device,))
+        db.execute("DELETE FROM shutdown_jobs WHERE device=? AND state='queued'", (device,))
+        return result
+    db.execute("INSERT OR REPLACE INTO shutdown_ready VALUES(?,?)", (device, now))
+    pending = db.execute("SELECT * FROM shutdown_jobs WHERE device=? AND state='queued' AND expires>?",
+                         (device, now)).fetchone()
+    if pending:
+        db.execute("UPDATE shutdown_jobs SET state='delivered' WHERE id=?", (pending["id"],))
+        result["shutdown"] = dict(id=pending["id"], nonce=nonce, adapter=policy["adapter"],
+                                  expires=pending["expires"])
+    return result
+
+
 class Store:
     def __init__(self, path, catalog=CATALOG, clock=time.time):
         self.path, self.clock = path, clock
+        self.policy = Path(path).with_name("shutdown.json")
         queue = Path(path).parent / "history"
         queue.mkdir(mode=0o700, exist_ok=True)
         self.outbox = queue / "queue.sqlite3"
@@ -155,6 +229,11 @@ class Store:
                 CHECK (code IS NOT NULL OR person IS NOT NULL)
             )""")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS shutdown_ready (
+                device TEXT PRIMARY KEY REFERENCES devices(device) ON DELETE CASCADE, last_seen INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS shutdown_jobs (
+                id TEXT PRIMARY KEY, device TEXT NOT NULL REFERENCES devices(device) ON DELETE CASCADE,
+                expires INTEGER NOT NULL, state TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS aliases (
                 device TEXT PRIMARY KEY REFERENCES devices(device) ON DELETE CASCADE,
                 alias TEXT UNIQUE NOT NULL)""")
@@ -186,7 +265,10 @@ class Store:
                        (now - SAMPLE_SECONDS,))
             db.execute("DELETE FROM fps_diagnostics WHERE device IN (SELECT device FROM devices WHERE reported IS NULL)")
             if path is None:
+                db.execute("DELETE FROM shutdown_jobs WHERE expires < ?", (now-86400,))
                 return
+            if path == "/internal/shutdown":
+                return shutdown_request(db, power_policy(self.policy), body, now)
             if path in PRIVATE:
                 return self.private(db, path, body, now)
             return self.public(db, path, body, device, now)
@@ -194,7 +276,7 @@ class Store:
     def public(self, db, path, body, device, now):
         row = db.execute("SELECT * FROM devices WHERE device=?", (device,)).fetchone()
         if path == "/v1/push":
-            if set(body) - {"metrics", "history", "collectorVersion", "fpsDiagnostic"} or "metrics" not in body or type(body.get("history", False)) is not bool:
+            if set(body) - {"metrics", "history", "collectorVersion", "fpsDiagnostic", "shutdownNonce"} or "metrics" not in body or type(body.get("history", False)) is not bool:
                 raise Failure()
             if not row or row["code"] is not None:
                 raise Failure(409, "not_bound")
@@ -231,6 +313,15 @@ class Store:
                            (alias, now, json.dumps(history_values)))
                 # Bound disk usage during an extended database outage.
                 db.execute("DELETE FROM outbox.samples WHERE seq <= last_insert_rowid() - 50000")
+            return power_push(db, power_policy(self.policy), row, body.get("shutdownNonce"), now)
+        if path == "/v1/status" and "shutdownId" in body:
+            if (set(body) != {"shutdownId", "result"} or not hex64(body["shutdownId"])
+                    or body["result"] not in ("shutdown_requested", "declined")):
+                raise Failure()
+            if not db.execute("""UPDATE shutdown_jobs SET state=? WHERE device=? AND id=?
+                              AND state='delivered' AND expires>=?""",
+                              (body["result"], device, body["shutdownId"], now-10)).rowcount:
+                raise Failure(409, "stale")
             return {"state": "bound"}
         if path == "/v1/confirm":
             if (set(body) != {"challenge", "accept"} or type(body["accept"]) is not bool

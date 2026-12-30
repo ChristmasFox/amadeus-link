@@ -75,7 +75,7 @@ fn rust_to_python_with_disposable_http_listeners() {
         if diagnostic.status != "ok" {
             metrics.remove("present_fps");
         }
-        client.push(&metrics, true, diagnostic).unwrap();
+        client.push(&metrics, true, diagnostic, None).unwrap();
         let sample = client.group("query", json!({}));
         assert_eq!(sample["collectorVersion"], env!("AMADEUS_VERSION"));
         assert_eq!(sample["fpsDiagnostic"], diagnostic.json());

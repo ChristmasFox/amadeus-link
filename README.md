@@ -6,7 +6,7 @@ Windows x64 个人版和群友版的维护仓库。两版使用 [VERSION](VERSIO
 |---|---|---|
 | Rust 共用核心 | 硬件采样、前台游戏识别、PresentMon、帧时间、FPS、1% Low、P99 | 相同 |
 | 采集范围 | 固定目录、自定义规则和全屏候选，支持切出后显示上次读数 | 固定目录和 Steam 游戏索引，切出后仅保留 Steam 可确认的运行状态 |
-| 运行 | Go 管理 Windows 服务、登录助手、桌面管道、ADLX 和局域网出口，Rust DLL 提供识别和帧采集 | Rust 用户进程经 HTTPS 主动上报，无远控 |
+| 运行 | Go 管理 Windows 服务、登录助手、桌面管道、ADLX 和局域网出口，Rust DLL 提供识别和帧采集 | Rust 用户进程经 HTTPS 主动上报，仅支持单独授权的本人正常关机 |
 | 温度 | 可选 C# 服务 | C# 子进程和可选的只读 CPU 服务 |
 | 图表 | 现有 IBM 数据源 | 同一个 VictoriaMetrics 实例，独立 group_pc 标签，管理员面板 |
 

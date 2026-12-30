@@ -20,6 +20,7 @@ use windows_sys::Win32::{System::Threading::CREATE_NO_WINDOW, UI::WindowsAndMess
 const TITLE: &str = concat!("Amadeus Collector · 群友版 ", env!("AMADEUS_VERSION"));
 const UPDATE: i32 = 1010;
 const ACCESS: i32 = 1012;
+const POWER: i32 = 1013;
 
 unsafe extern "system" fn dialog_proc(
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -33,7 +34,7 @@ unsafe extern "system" fn dialog_proc(
             SetWindowTextW(hwnd, title.as_ptr());
             SetDlgItemTextW(hwnd, 1011, l as *const u16);
         },
-        WM_COMMAND if matches!(w as i32, IDYES | IDNO | IDCANCEL | UPDATE | ACCESS) => unsafe {
+        WM_COMMAND if matches!(w as i32, IDYES | IDNO | IDCANCEL | UPDATE | ACCESS | POWER) => unsafe {
             EndDialog(hwnd, w as isize);
         },
         WM_CLOSE => unsafe {
@@ -104,7 +105,7 @@ impl Dialog for Pairing {
     fn confirm(&self, challenge: &str) -> bool {
         message(
             &format!(
-                "确认码　{challenge}\n\n请核对 Kurisu 对你本人绑定请求的回复。若请求来自别人、号码不同或无法确定，请选“否”。\n\n确认绑定并开始上报吗？"
+                "确认码　{challenge}\n\n请核对 Kurisu 对你本人绑定请求的回复。若请求来自别人、号码不同或无法确定，请选“否”。\n\n仅获授权的绑定本人可通过 Kurisu 请求正常关机，无二次确认。确认绑定并开始上报吗？"
             ),
             MB_YESNO | MB_DEFBUTTON2,
         ) == IDYES
@@ -199,11 +200,36 @@ fn background(dir: &Path, path: &Path) -> Result<()> {
             metrics.insert("cpu_sensor_status", cpu as f64);
             metrics.insert("update_status", update as f64);
             if Instant::now() >= due && metrics.contains_key("cpu_busy_percent") {
-                if api
-                    .push(&metrics, dir.join("history-v1").is_file(), fps)
-                    .is_err()
-                {
+                let disabled = dir.join("disable-shutdown");
+                let nonce = if matches!(disabled.try_exists(), Ok(false)) {
+                    crate::shutdown::nonce()
+                } else {
+                    None
+                };
+                let sent = Instant::now();
+                let Ok(job) = api.push(
+                    &metrics,
+                    dir.join("history-v1").is_file(),
+                    fps,
+                    nonce.as_deref(),
+                ) else {
                     break;
+                };
+                if let Some(nonce) = nonce {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    if let Some((id, adapter)) = crate::shutdown::validate(&job, &nonce, now) {
+                        let ok = sent.elapsed() < Duration::from_secs(12)
+                            && matches!(disabled.try_exists(), Ok(false))
+                            && crate::shutdown::request(adapter);
+                        let result = if ok { "shutdown_requested" } else { "declined" };
+                        let _ = api.call(
+                            "status",
+                            serde_json::json!({"shutdownId":id,"result":result}),
+                        );
+                    }
                 }
                 let fps_label = match fps.status {
                     "ok" => "正常",
@@ -342,9 +368,31 @@ fn run(mode: &str) -> Result<()> {
             None
         }
         .unwrap_or_else(|| "等待后台上报".into());
+        let disabled = dir.join("disable-shutdown");
+        let power = if disabled.try_exists()? {
+            "关闭"
+        } else {
+            "开启"
+        };
         match manage(&format!(
-            "已连接 · 已绑定 · 历史记录{state}。\r\n{health}\r\n\r\n{NOTICE}"
+            "已连接 · 已绑定 · 历史记录{state} · 本人远程关机{power}。\r\n{health}\r\n\r\n{NOTICE}"
         ))? {
+            POWER => {
+                let enable = disabled.try_exists()?;
+                if enable {
+                    fs::remove_file(disabled)?;
+                } else {
+                    fs::write(disabled, b"off")?;
+                }
+                message(
+                    if enable {
+                        "已开启本人远程关机。"
+                    } else {
+                        "已关闭本人远程关机。"
+                    },
+                    MB_OK,
+                );
+            }
             ACCESS => {
                 let helper = std::env::current_exe()?.with_file_name("CollectorAccess.exe");
                 let status = Command::new(helper)
@@ -399,7 +447,7 @@ fn run(mode: &str) -> Result<()> {
     }
     let choice = message(
         &format!(
-            "绑定后，登录 Windows 时会在后台运行。通过 HTTPS 上报 CPU、显卡、内存、网速、前台游戏编号（含 Steam 游戏）和帧率。主群成员可互查。后台自动检查并安装签名更新。\n\n{NOTICE}\n\n不上传窗口标题、进程名或文件路径，不提供远程控制。可在开始菜单更改设置或解绑。\n\n是　开启历史记录并获取设备码（默认）\n否　仅保留最新读数并获取设备码\n取消　退出"
+            "绑定后，登录 Windows 时会在后台运行。通过 HTTPS 上报 CPU、显卡、内存、网速、前台游戏编号（含 Steam 游戏）和帧率。主群成员可互查。后台自动检查并安装签名更新。\n\n{NOTICE}\n\n不上传窗口标题、进程名或文件路径，默认开启本人远程正常关机。获授权的绑定本人通过 Kurisu 明确要求立即关机后，Windows 不再询问。可在开始菜单更改设置或解绑。\n\n是　开启历史记录并获取设备码（默认）\n否　仅保留最新读数并获取设备码\n取消　退出"
         ),
         MB_YESNOCANCEL | MB_DEFBUTTON1,
     );

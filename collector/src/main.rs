@@ -18,6 +18,8 @@ use amadeus_collector::live;
 #[cfg(any(windows, test))]
 mod protocol;
 #[cfg(any(windows, test))]
+mod shutdown;
+#[cfg(any(windows, test))]
 mod thermal;
 #[cfg(any(windows, test))]
 use amadeus_collector::Metrics;

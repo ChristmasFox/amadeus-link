@@ -65,6 +65,68 @@ class TestCollector(unittest.TestCase):
         self.assertEqual(self.post("/v1/confirm", {"challenge": claim["challenge"], "accept": True}),
                          {"state": "bound"})
 
+    def power_setup(self):
+        import hashlib
+        self.bind()
+        self.policy = dict(person=hashlib.sha256(self.me['personId'].encode()).hexdigest(),
+                           device=hashlib.sha256(self.key.encode()).hexdigest(),
+                           adapter=secrets.token_hex(32), key=secrets.token_hex(32))
+        self.store.policy.write_text(json.dumps(self.policy))
+        self.store.policy.chmod(0o600)
+        self.push = dict(metrics={"cpu_busy_percent":1}, shutdownNonce=secrets.token_hex(32))
+        self.uid = secrets.token_hex(32)
+
+    def power(self, op="submit", uid=None, invalid=False):
+        import hashlib, hmac
+        uid = uid or self.uid
+        at = self.now*1000
+        prefix = f"collector-pc-v1:{op}:{uid}:{at}"
+        def sign(message):
+            return hmac.new(self.policy['key'].encode(),message.encode(),hashlib.sha256).hexdigest()
+        body = dict(id=uid,op=op,at=at,mac=secrets.token_hex(32) if invalid else sign(prefix))
+        reply = self.post('/internal/shutdown', body, 403 if invalid else 200)
+        if not invalid:
+            self.assertEqual(reply["mac"],sign(prefix+":"+reply["status"]))
+            return reply["status"]
+
+    def test_one_shot_shutdown(self):
+        self.power_setup()
+        self.assertEqual(self.power(), "no_shutdown")
+        self.post("/v1/push", self.push)
+        self.power(invalid=True)
+        self.assertEqual(self.power(), "queued")
+        self.assertEqual(self.power(uid=secrets.token_hex(32)), "busy")
+        self.now += 5
+        data=self.post("/v1/push",self.push)
+        self.assertEqual(data["shutdown"],dict(id=self.uid, adapter=self.policy["adapter"],
+                         nonce=self.push["shutdownNonce"],expires=self.now+10))
+        self.assertEqual(self.power(), "delivered")
+        self.now += 5
+        self.assertNotIn("shutdown", self.post("/v1/push",self.push))
+        ack=dict(shutdownId=self.uid,result="shutdown_requested")
+        self.post("/v1/status",ack,409,key=secrets.token_hex(32))
+        self.post("/v1/status",ack)
+        self.post("/v1/status",ack,409)
+        self.assertEqual(self.power("receipt"),"shutdown_requested")
+        self.post("/internal/revoke", self.me)
+        self.assertEqual(self.power(), "no_shutdown")
+
+    def test_power_expiry_and_old_client(self):
+        self.power_setup()
+        self.post("/v1/push", self.push)
+        self.assertEqual(self.power(), "queued")
+        self.now += 16
+        self.assertNotIn("shutdown",self.post("/v1/push",self.push))
+        self.assertEqual(self.power("receipt"), "expired")
+        self.now += 100
+        self.post("/v1/push",dict(metrics=self.push["metrics"]))
+        self.assertEqual(self.power(), "no_shutdown")
+        self.now += 1
+        self.policy["device"]=secrets.token_hex(32)
+        self.store.policy.write_text(json.dumps(self.policy))
+        self.post("/v1/push",self.push)
+        self.assertEqual(self.power(), "no_shutdown")
+
     def test_version_optional_expires_separately_and_unbind_clears_it(self):
         self.bind()
         data = {"metrics": {"cpu_busy_percent": 10}}
