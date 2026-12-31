@@ -89,7 +89,7 @@ fn entry(reg: &RegKey, path: &Path, index: &[u8]) -> Option<Entry> {
     (folder.parent()? == common).then_some(Entry { game, path: folder })
 }
 
-fn catalog() -> Option<Catalog> {
+fn steam_client() -> Option<Catalog> {
     let reg = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(r"Software\Valve\Steam")
         .ok()?;
@@ -97,6 +97,15 @@ fn catalog() -> Option<Catalog> {
     if !root.join("steam.exe").is_file() {
         return None;
     }
+    Some(Catalog {
+        reg,
+        root,
+        games: Vec::new(),
+    })
+}
+
+fn catalog() -> Option<Catalog> {
+    let Catalog { reg, root, .. } = steam_client()?;
     let mut libraries = BTreeSet::from([root.clone()]);
     if let Some(text) = read(&root.join("steamapps/libraryfolders.vdf"))
         && let Ok(vdf) = keyvalues_parser::parse(text.trim_start_matches('\u{feff}'))
@@ -355,4 +364,56 @@ pub fn execute(action: &str, app_id: u32) -> (String, String) {
     }
     let status = submit(&cat, action, app_id, start).unwrap_or_else(|e| e);
     (status.into(), String::new())
+}
+
+pub fn overview(library: bool) -> serde_json::Value {
+    let source = if library { catalog() } else { steam_client() };
+    let Some(cat) = source else {
+        return serde_json::json!({"steam":"不可用","games":[]});
+    };
+    let status = match ready(&cat, Instant::now()) {
+        Ok(()) => "已登录",
+        Err("steam_login") => "等待登录",
+        Err("locked") => "桌面锁定",
+        _ => "未就绪",
+    };
+    let games: Vec<_>=cat.games.iter().map(|e|serde_json::json!({
+        "name":e.game.title,"state":e.game.state,"done":e.game.downloaded,"size":e.game.total
+    })).collect();
+    serde_json::json!({"steam":status,"games":games})
+}
+
+// Report only the presence of LeiGod in the interactive session. No OCR,
+// foreground automation or log scanning when the user just opens the panel.
+pub fn booster_state() -> &'static str {
+    use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, System::Diagnostics::ToolHelp::*};
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if raw == INVALID_HANDLE_VALUE {
+        return "未确认";
+    }
+    let _snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut ok = unsafe { Process32FirstW(raw, &mut entry) };
+
+    let Some(sid) = session(std::process::id()) else {
+        return "未确认";
+    };
+    while ok != 0 {
+        let name = entry
+            .szExeFile
+            .split(|n| *n == 0)
+            .next()
+            .unwrap_or_default();
+        if name.len() == "leigod.exe".len()
+            && String::from_utf16_lossy(name).eq_ignore_ascii_case("leigod.exe")
+            && session(entry.th32ProcessID) == Some(sid)
+        {
+            return "运行中";
+        }
+        ok = unsafe { Process32NextW(raw, &mut entry) };
+    }
+    "未启动"
 }

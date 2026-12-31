@@ -19,7 +19,7 @@ AMADEUS_COLLECTOR_HOST=collector.example.invalid python3 installer/build.py --ou
 ## 安装和维护
 
 - 程序安装到当前用户的 `%LOCALAPPDATA%\Programs\AmadeusCollector`，设备身份单独保存在 `%LOCALAPPDATA%\AmadeusCollector\state`。
-- 双击安装包后，已绑定设备恢复采集，新设备进入绑定流程。开始菜单中的 Amadeus Collector 可打开管理界面。加 `/S` 可静默安装或升级。
+- 双击安装包后，已绑定设备恢复采集，新设备进入绑定流程。开始菜单中的 Amadeus Link 可打开管理界面。加 `/S` 可静默安装或升级。
 - 重复安装同版会修复程序。高版本覆盖升级，低版本拒绝安装。升级前先关闭管理窗口，安装程序会通知后台实例退出。
 - 检测到旧版 IBM 服务或桌面登录项时，保留旧版并禁止新版自动启动。要单独对照硬件读数，可通过非交互 SSH 执行对照脚本。
 - 从 Windows 已安装的应用中卸载。默认保留设备身份。选择解绑时如果服务器不可达，卸载会中止。静默卸载始终保留设备身份。

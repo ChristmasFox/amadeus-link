@@ -1,4 +1,6 @@
-# Amadeus Collector
+# Amadeus Link
+
+[管理窗口与上报统计](link/README.md) · 原群友版 Amadeus Collector
 
 Windows x64 用户级采集器。Rust 负责硬件计数器、游戏识别、帧时间、设备身份和 HTTPS 上报。可选的 [C# 传感器进程](sensors/README.md) 读取温度和功耗。程序不开放端口，支持绑定本人请求关机及游戏控制。
 

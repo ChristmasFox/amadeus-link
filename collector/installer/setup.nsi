@@ -2,7 +2,9 @@ Unicode true
 !include "LogicLib.nsh"
 !include "WordFunc.nsh"
 !include "x64.nsh"
-!define APP "Amadeus Collector 群友版"
+!define APP "Amadeus Link"
+Icon "link.ico"
+UninstallIcon "link.ico"
 !define EXE "amadeus-collector.exe"
 !define RUN "Software\Microsoft\Windows\CurrentVersion\Run"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\AmadeusCollector"
@@ -130,10 +132,11 @@ Section
   WriteRegDWORD HKCU "${UNINSTALL}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1
   SetOutPath "$INSTDIR"
-  CreateShortcut "$SMPROGRAMS\Amadeus Collector.lnk" "$INSTDIR\${EXE}" "--manage"
+  CreateShortcut "$SMPROGRAMS\Amadeus Link.lnk" "$INSTDIR\${EXE}" "--manage"
   ${If} ${Errors}
     !insertmacro Fail "无法注册采集器，请重新运行安装程序修复。"
   ${EndIf}
+  Delete "$SMPROGRAMS\Amadeus Collector.lnk"
   ${If} ${FileExists} "$INSTDIR.previous\uninstall.exe"
     RMDir /r "$INSTDIR.previous"
   ${EndIf}
@@ -148,8 +151,8 @@ Section
   ${If} $0 != ""
   ${OrIf} $1 != ""
     DeleteRegValue HKCU "${RUN}" "AmadeusCollector"
-    CreateShortcut "$SMPROGRAMS\Amadeus Collector.lnk" "$INSTDIR\${EXE}" "--preview"
-    MessageBox MB_OK "本地检测模式。请从开始菜单打开采集器。不会自动启动或上传数据。" /SD IDOK
+    CreateShortcut "$SMPROGRAMS\Amadeus Link.lnk" "$INSTDIR\${EXE}" "--preview"
+    MessageBox MB_OK "本地检测模式。请从开始菜单打开 Amadeus Link。不会自动启动或上传数据。" /SD IDOK
   ${Else}
     ClearErrors
     WriteRegStr HKCU "${RUN}" "AmadeusCollector" '"$INSTDIR\${EXE}" --background'
@@ -167,7 +170,7 @@ Section
       Exec '"$INSTDIR\${EXE}" --installed'
     ${EndIf}
     ${If} ${Errors}
-      !insertmacro Fail "安装已完成，请从开始菜单启动采集器。"
+      !insertmacro Fail "安装已完成，请从开始菜单启动 Amadeus Link。"
     ${EndIf}
   ${EndIf}
 SectionEnd
@@ -198,7 +201,7 @@ Section "Uninstall"
   keep:
   SetOutPath "$LOCALAPPDATA"
   DeleteRegValue HKCU "${RUN}" "AmadeusCollector"
-  Delete "$SMPROGRAMS\Amadeus Collector.lnk"
+  Delete "$SMPROGRAMS\Amadeus Link.lnk"
   RMDir /r "$INSTDIR"
   ${If} ${FileExists} "$INSTDIR\${EXE}"
     !insertmacro Fail "仍有程序文件在使用中，请关闭采集器后重试。"

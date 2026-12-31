@@ -1,0 +1,38 @@
+{
+  "productName": "Amadeus Link",
+  "version": "0.0.0",
+  "identifier": "top.nyannyan.amadeus.link",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Amadeus Link",
+        "width": 680,
+        "height": 572,
+        "minWidth": 590,
+        "minHeight": 495,
+        "center": true,
+        "backgroundColor": "#00000000",
+        "windowEffects": {
+          "effects": [
+            "micaLight"
+          ]
+        },
+        "transparent": true,
+        "theme": "Light"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-src 'none'; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "link.ico"
+    ]
+  }
+}

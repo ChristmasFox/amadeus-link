@@ -13,6 +13,10 @@ mod games;
 #[cfg(any(windows, test))]
 mod health;
 #[cfg(any(windows, test))]
+mod link;
+#[cfg(windows)]
+mod panel;
+#[cfg(any(windows, test))]
 mod update;
 use amadeus_collector::frames;
 #[cfg(windows)]

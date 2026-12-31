@@ -1,7 +1,8 @@
 #include <windows.h>
+1 ICON "link/link.ico"
 101 DIALOGEX 0, 0, 364, 179
 STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Amadeus Collector"
+CAPTION "Amadeus Link"
 FONT 9, "Microsoft YaHei UI"
 BEGIN
     LTEXT "", 1011, 12, 10, 340, 109

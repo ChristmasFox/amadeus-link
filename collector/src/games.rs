@@ -2,7 +2,7 @@
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
-pub use desktop::{execute, installed};
+pub use desktop::{booster_state, execute, installed, overview};
 
 struct Game {
     id: u32,

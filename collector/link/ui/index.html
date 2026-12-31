@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Amadeus Link</title><link rel="stylesheet" href="link.css"><script defer src="link.js"></script></head>
+<body>
+<header hidden id="browser"><img src="mark.svg" width="19" height="19" alt="">Amadeus Link <small>交互预览 · 示例数据</small></header>
+<nav aria-label="主导航"><button data-tab="home">概览</button><button data-tab="games">游戏服务</button><button data-tab="privacy">隐私与权限</button><button data-tab="settings">设置</button></nav>
+<main>
+<section id="home">
+<div class="hero">
+<div><h1 id="device">我的电脑</h1><strong><i id="signal"></i><span id="connection" role="status">正在读取上报状态</span></strong><div id="last">等待首份数据</div></div>
+<svg viewBox="0 0 326 100" aria-hidden="true" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<g stroke="#eef3ff" stroke-width="1.25">
+<path d="M6 91H234M32 91V21L69 8L91 12V91ZM32 26L68 14L91 17M66 15V91M72 16V91M68 9L68 14M34 87H66M76 53H81M77 57H80"/>
+<path stroke-dasharray="1 2.6" stroke-width="1.45" d="M39 62H60M39 66H60M39 70H60M39 74H60M39 78H60M39 82H60"/>
+<rect x="101" y="23" width="112" height="52" rx="3"/><path d="M106 28H208V70H106ZM152 75L151 86H165L164 75M137 90Q137 86 141 86H175Q179 86 179 90"/>
+<path stroke-width=".8" d="M168 66L201 33M178 66L201 43"/></g>
+<path stroke="#a6b6cc" stroke-width=".75" stroke-dasharray="3 3" d="M217 49H321M296 29V69"/>
+<path stroke="#ff3f46" stroke-width="2" d="M222 49C231 49 231 38 237 49S248 70 256 48S268 28 275 48S287 61 293 49S301 44 308 49"/>
+</svg>
+</div>
+<div class="card stats">
+<div title="最近一次成功上报的 HTTPS 请求往返耗时，包含服务端处理"><span>上报延迟</span><b id="latency">—</b><svg id="plot" viewBox="0 0 128 21" aria-label="近期成功上报耗时"></svg></div>
+<div><span id="window">上报成功率</span><b id="rate">—</b><div id="ticks"></div></div>
+<div><span>上报间隔</span><b id="gap">—</b><small>最近两次成功上报</small></div>
+<div><span>连续失败</span><b id="fail">—</b><small id="total">本次运行</small></div>
+</div>
+<div class="card perf"><div>CPU <b>—</b></div><div>GPU <b>—</b></div><div>内存 <b>—</b></div><div>帧率 <b>—</b></div></div>
+<div class="card">
+<label><span data-icon="pc"></span><span>本人远程控制<small>仅允许本人通过 WhatsApp 控制</small></span><input aria-label="本人远程控制" type="checkbox" role="switch" data-flag="control"></label>
+<label><span data-icon="clock"></span><span>历史记录<small class="retention">开启后保留约 90 天</small></span><input aria-label="历史记录" type="checkbox" role="switch" data-flag="history"></label>
+</div>
+<div class="pair"><button class="card" data-tab="games"><span data-icon="steam"></span><span>Steam<small class="steam">等待读取</small></span></button><button class="card" data-tab="games"><span data-icon="bolt"></span><span>雷神加速器<small class="boost">等待读取</small></span></button></div>
+</section>
+<section id="games" hidden>
+<div class="card"><div class="row"><span data-icon="steam"></span>Steam<small class="steam"></small></div><div class="row"><span data-icon="bolt"></span>雷神加速器<small class="boost"></small></div></div>
+<h2>本机 Steam 游戏<button data-action="services">刷新</button></h2>
+<div class="card" id="library"></div>
+<p>游戏状态取自本机 Steam 清单。请通过 WhatsApp 向 Kurisu 请求启动、退出或更新游戏。雷神加速可能消耗时长。</p>
+</section>
+<section id="privacy" hidden>
+<h2>本人权限</h2>
+<div class="card"><label><span data-icon="pc"></span><span>本人远程控制<small>允许正常关机、查询和控制 Steam 游戏、操作雷神</small></span><input aria-label="本人远程控制" type="checkbox" role="switch" data-flag="control"></label>
+<label><span data-icon="clock"></span><span>历史记录<small class="retention"></small></span><input aria-label="历史记录" type="checkbox" role="switch" data-flag="history"></label></div>
+<h2>数据范围</h2>
+<div class="card info">设备上报 CPU、内存、显卡、网速、游戏编号和帧率等读数。群成员可以互查，管理员可以查看已开启的历史记录。共享链接可展示游戏和性能。<p>关闭历史后只保留最近一份读数，最长 10 分钟。已有历史到期清理。本机的上报延迟统计不会随读数上传。</p><p>本人明确提出关机或游戏控制请求后不再二次确认。关闭控制开关不会撤回已执行的操作。</p></div>
+</section>
+<section id="settings" hidden>
+<h2>设备与更新</h2><div class="card">
+<div class="row"><span data-icon="pc"></span><span id="machine"></span><button data-action="unbind">解除绑定</button></div>
+<label><span data-icon="sync"></span>自动检查更新<input type="checkbox" role="switch" data-flag="updates" aria-label="自动检查更新"></label>
+<div class="row"><span data-icon="gear"></span>温度与帧率权限<button data-action="access">配置权限</button></div></div>
+<h2>采集与上报</h2><div class="card info"><div id="health"></div>
+<p>延迟从发出 HTTPS 上报请求到收到有效回执为止。成功率按最近最多 20 次上报计算，重启后台后重新统计。</p><span id="counts"></span></div>
+<p id="version"></p>
+</section>
+</main>
+<footer><i id="bindDot"></i><span id="binding">正在读取</span><small id="note" role="status"></small><button data-action="update" id="update">检查更新</button></footer>
+</body></html>

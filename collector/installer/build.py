@@ -41,8 +41,13 @@ def endpoint(host):
 def presentmon(payload):
     for name, (url, expected) in PRESENTMON.items():
         file = payload / name
-        subprocess.run(["curl", "-fsSL", "--proto", "=https", "--max-time", "120",
-                        "--retry", "2", "-o", file, url], check=True)
+        tools = os.getenv("AMADEUS_IBM_TOOLS")
+        cached = Path(tools) / url.rsplit("/", 1)[1] if tools else None
+        if cached and cached.is_file() and digest(cached) == expected:
+            shutil.copyfile(cached, file)
+        else:
+            subprocess.run(["curl", "-fsSL", "--proto", "=https", "--max-time", "120",
+                            "--retry", "2", "-o", file, url], check=True)
         if digest(file) != expected:
             raise ValueError(f"PresentMon digest mismatch for {name}")
 
@@ -70,6 +75,9 @@ def licenses(meta, dest):
         files = [f for f in crate.iterdir() if f.is_file() and
                  f.name.lower().startswith(("license", "copying"))]
         files.extend(f for f in (crate / "LICENSES").glob("*") if f.is_file())
+        if not files and package["name"] in ("alloc-stdlib", "plist", "selectors", "webview2-com",
+                                             "webview2-com-sys", "webview2-com-macros"):
+            files = [ROOT / "link/notices" / (package["name"] + ".txt")]
         if not files:
             raise ValueError(f"Missing license for {crate.name}")
         for f in files:
@@ -110,7 +118,22 @@ def access_helper(stage, payload):
     shutil.copyfile(license_file, payload / "licenses/Go.txt")
 
 
+def link_panel(payload, meta):
+    root = ROOT / "link"
+    subprocess.run(["cargo", "build", "--release", "-j", "3", "--locked", "--target", TARGET],
+                   cwd=root, check=True)
+    link = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", TARGET],
+        cwd=root))
+    source = Path(link["target_directory"]) / TARGET / "release"
+    for name in ("amadeus-link.exe", "WebView2Loader.dll"):
+        shutil.copyfile(source / name, payload / name)
+    check_gui(payload / "amadeus-link.exe")
+    meta["packages"].extend(link["packages"])
+
+
 def package(stage, version):
+    shutil.copyfile(ROOT / "link/link.ico", stage / "link.ico")
     shutil.copyfile(ROOT / "installer/setup.nsi", stage / "setup.nsi")
     options = ["-DLOCAL_TEST"] if os.environ["AMADEUS_COLLECTOR_HOST"].endswith(".invalid") else []
     subprocess.run(["makensis", "-WX", "-V2", f"-DVERSION={version}", *options, "setup.nsi"],
@@ -155,7 +178,10 @@ def main():
             (payload / "steam.bin").write_bytes(index)
         elif not os.environ["AMADEUS_COLLECTOR_HOST"].endswith(".invalid"):
             parser.error("Set AMADEUS_STEAM_INDEX")
+        link_panel(payload, meta)
         licenses(meta, payload / "licenses")
+        for notice in (ROOT / "link/notices").glob("WebView2Loader*.txt"):
+            shutil.copyfile(notice, payload / "licenses" / notice.name)
         presentmon(payload)
         sensors = payload / "sensors"
         subprocess.run([ROOT / "sensors/build.sh", sensors], check=True, cwd=ROOT)

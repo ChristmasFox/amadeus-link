@@ -11,6 +11,7 @@ fn main() {
     );
     println!("cargo:rustc-env=AMADEUS_VERSION={version}");
     println!("cargo:rerun-if-changed=src/manage.rc");
+    println!("cargo:rerun-if-changed=link/link.ico");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

@@ -17,7 +17,7 @@ use std::{
 };
 use windows_sys::Win32::{System::Threading::CREATE_NO_WINDOW, UI::WindowsAndMessaging::*};
 
-const TITLE: &str = concat!("Amadeus Collector · 群友版 ", env!("AMADEUS_VERSION"));
+const TITLE: &str = concat!("Amadeus Link · 群友版 ", env!("AMADEUS_VERSION"));
 const UPDATE: i32 = 1010;
 const ACCESS: i32 = 1012;
 const POWER: i32 = 1013;
@@ -166,6 +166,7 @@ fn background(dir: &Path, path: &Path) -> Result<()> {
     crate::update::schedule(dir);
     let mut usage = crate::health::process::Usage::new();
     let mut session = crate::health::Session::default();
+    let mut reports = crate::link::Reports::default();
     let mut retry = 5;
     let mut delivered = crate::control::Delivered::default();
     loop {
@@ -208,12 +209,32 @@ fn background(dir: &Path, path: &Path) -> Result<()> {
                     None
                 };
                 let sent = Instant::now();
-                let Ok(job) = api.push(
+                let upload = api.push(
                     &metrics,
                     dir.join("history-v1").is_file(),
                     fps,
                     nonce.as_deref(),
-                ) else {
+                );
+                let at = Instant::now();
+                let wall = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                reports.record(at, wall, at.duration_since(sent), upload.is_ok());
+                if dir
+                    .join("link-open")
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|a| a.as_secs() < 45)
+                {
+                    let _ = fs::write(
+                        dir.join("link-current"),
+                        reports.snapshot(wall, &metrics).to_string(),
+                    );
+                }
+                let Ok(job) = upload else {
                     break;
                 };
                 if let Some(nonce) = nonce {
@@ -308,7 +329,7 @@ fn set_history(dir: &Path, enabled: bool) -> Result<()> {
 
 const NOTICE: &str = "历史记录开启后，采集指标（含游戏编号与帧率）按随机设备代号保存约 90 天，管理员可在 Grafana 查看。共享链接可展示游戏和性能。关闭后只保留最近一份读数，最长 10 分钟。已保存的历史到期清理。";
 
-fn fresh(path: &Path) -> bool {
+pub(crate) fn fresh(path: &Path) -> bool {
     path.metadata()
         .and_then(|m| m.modified())
         .ok()
@@ -316,6 +337,20 @@ fn fresh(path: &Path) -> bool {
         .is_some_and(|age| age.as_secs() <= 15)
 }
 
+fn configure_access() -> Result<()> {
+    let helper = std::env::current_exe()?.with_file_name("CollectorAccess.exe");
+    let status = Command::new(helper)
+        .arg("configure")
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if status.is_err() {
+        message("无法启动权限配置，请重新下载安装包修复。", MB_OK);
+    }
+    Ok(())
+}
 fn run(mode: &str) -> Result<()> {
     let dir = identity::directory()?;
     let path = dir.join("device.dpapi");
@@ -348,6 +383,29 @@ fn run(mode: &str) -> Result<()> {
             return Ok(());
         }
     }
+    use crate::panel::{self, Exit, Mode};
+    let bound = matches!(status, Ok(State::Bound));
+    let mut choice = None;
+    if mode == "--manage" && (bound || status.is_err()) {
+        start(&dir)?;
+        match panel::open(&dir, if bound { Mode::Bound } else { Mode::Offline })
+            .unwrap_or(Exit::Fallback)
+        {
+            Exit::Closed => return Ok(()),
+            Exit::Update => {
+                drop(_manager);
+                check_update(&dir);
+                return Ok(());
+            }
+            Exit::Unbind => choice = Some(IDNO),
+            Exit::Access => choice = Some(ACCESS),
+            _ => {}
+        }
+    }
+    if status.is_err() && mode == "--manage" && choice == Some(ACCESS) {
+        configure_access()?;
+        return Ok(());
+    }
     if status.is_err() && mode == "--manage" && path.is_file() {
         if message(
             "连接采集服务失败，暂时无法确认绑定状态。要检查安装包更新吗？",
@@ -360,7 +418,9 @@ fn run(mode: &str) -> Result<()> {
         return Ok(());
     }
     if status? == State::Bound {
-        start(&dir)?;
+        if mode != "--manage" {
+            start(&dir)?;
+        }
         let enabled = dir.join("history-v1").is_file();
         let state = if enabled { "已开启" } else { "已关闭" };
         let snapshot = dir.join("last-status");
@@ -376,9 +436,13 @@ fn run(mode: &str) -> Result<()> {
         } else {
             "开启"
         };
-        match manage(&format!(
-            "已连接 · 已绑定 · 历史记录{state} · 本人关机及游戏控制{power}。\r\n{health}\r\n\r\n{NOTICE}"
-        ))? {
+        match if let Some(id) = choice {
+            id
+        } else {
+            manage(&format!(
+                "已连接 · 已绑定 · 历史记录{state} · 本人关机及游戏控制{power}。\r\n{health}\r\n\r\n{NOTICE}"
+            ))?
+        } {
             POWER => {
                 let enable = disabled.try_exists()?;
                 if enable {
@@ -395,19 +459,7 @@ fn run(mode: &str) -> Result<()> {
                     MB_OK,
                 );
             }
-            ACCESS => {
-                let helper = std::env::current_exe()?.with_file_name("CollectorAccess.exe");
-                let status = Command::new(helper)
-                    .arg("configure")
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-                if status.is_err() {
-                    message("无法启动权限配置，请重新下载安装包修复。", MB_OK);
-                }
-            }
+            ACCESS => configure_access()?,
             UPDATE => {
                 // The installer invokes --stop, which takes manage.lock itself.
                 drop(_manager);
@@ -479,6 +531,12 @@ pub fn execute(mode: &str) -> Result<()> {
 pub fn preview() -> Result<()> {
     let dir = identity::directory()?;
     let _manager = lock(&dir.join("manage.lock"))?;
+    if matches!(
+        crate::panel::open(&dir, crate::panel::Mode::Preview),
+        Ok(crate::panel::Exit::Closed)
+    ) {
+        return Ok(());
+    }
     if message(
         "本地检测持续约 12 秒，不上传数据，不会启动游戏。若要检测帧率，请在点击确定后切回已运行的游戏。",
         MB_OKCANCEL,
