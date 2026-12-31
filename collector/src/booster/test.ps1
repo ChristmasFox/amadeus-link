@@ -5,7 +5,7 @@ $ast=[System.Management.Automation.Language.Parser]::ParseInput(
     [IO.File]::ReadAllText([IO.Path]::Combine($PSScriptRoot,'control.ps1')),[ref]$null,[ref]$err)
 if ($err) {throw $err[0]}
 foreach ($fn in $ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst]},$false)) {
-    if ($fn.Name -in 'Catalog','ParseEvents','Current') {. ([scriptblock]::Create($fn.Extent.Text))}
+    if ($fn.Name -in 'Catalog','ParseEvents','Current','LogTail','RouteEvidence') {. ([scriptblock]::Create($fn.Extent.Text))}
 }
 $root = [IO.Path]::Combine([IO.Path]::GetTempPath(),[guid]::NewGuid().ToString())
 [void][IO.Directory]::CreateDirectory($root)
@@ -37,6 +37,37 @@ try {
     $path = [IO.Path]::Combine($dir,('main-'+(Get-Date -Format 'yyyy-MM-dd')+'.log'))
     [IO.File]::WriteAllText($path,$running)
     if ((Current).state -ne 'accelerated'){throw 'log'}
+    $now = [datetime]'2026-10-30 10:01:05'
+    $prefix = '[15][2026-10-30 10:01:00.000] [info]  [socket]: receive '
+    $route = $prefix+'{"method":100008,"notify":7,"code":200,"data":{"game_id":7,"line_delay":20,"timestamp":"1798718291"}}'
+    $success = $prefix+'{"method":100008,"notify":1,"code":200,"data":{"game_id":7,"acc_result":0,"accinfo_code":0}}'
+    $stopped = $prefix+'{"method":100007,"notify":0,"code":200,"data":{"game_id":7}}'
+    $beat = $prefix+'heartbeat'
+    if ((RouteEvidence @($route,$beat) $born $games 578080 $now).state -ne 'accelerated') {throw 'route'}
+    if ((RouteEvidence @($success) $born $games 578080 $now).state -ne 'accelerated') {throw 'result'}
+    if ((RouteEvidence @($route) $born @{} 123 $now).state -ne 'other_game') {throw 'wrong target'}
+    if (RouteEvidence @($route,$stopped) $born $games 578080 $now) {throw 'stopped'}
+    if (RouteEvidence @($route) $born $games 578080 $now.AddSeconds(8)) {throw 'expired'}
+    if (RouteEvidence @($route) $born $games 578080 $now.AddSeconds(-6)) {throw 'future'}
+    if (RouteEvidence @($route) @{} $games 578080 $now) {throw 'wrong pid'}
+    if (RouteEvidence @($route) @{'15'='2026-10-30 10:01:01.000'} $games 578080 $now) {throw 'reused pid'}
+    if (RouteEvidence @($route,($prefix+'{')) $born $games 578080 $now) {throw 'partial'}
+    if (RouteEvidence @($beat) $born $games 578080 $now) {throw 'heartbeat'}
+    if (RouteEvidence @($success.Replace('"acc_result":0','"acc_result":2')) $born $games 578080 $now) {throw 'failed'}
+    if (RouteEvidence @($success.Replace(',"accinfo_code":0','')) $born $games 578080 $now) {throw 'missing code'}
+    $mode = 'status'
+    $today = [datetime]::Now.ToString('yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
+    $stamp = [datetime]::Now.AddSeconds(-1).ToString('yyyy-MM-dd HH:mm:ss.fff',[Globalization.CultureInfo]::InvariantCulture)
+    $clients[0].StartTime = [datetime]::Now.AddMinutes(-2)
+    $socket = [IO.Path]::Combine($dir,"socket-$today.log")
+    [IO.File]::WriteAllText($socket,$route.Replace('2026-10-30 10:01:00.000',$stamp))
+    [IO.File]::Delete($path)
+    if ((Current).state -ne 'accelerated') {throw 'missing main log'}
+    $mode = 'pause'
+    if ((Current).state -ne 'unknown') {throw 'pause requires title'}
+    $mode = 'start'
+    [IO.File]::WriteAllText($path,$stop.Replace('2026-10-30 10:01:00.000',$stamp))
+    if ((Current).state -ne 'not_accelerated') {throw 'explicit stop wins'}
 } finally {[IO.Directory]::Delete($root,$true)}
 
 # Exercise the real Windows PowerShell loader without touching the desktop.

@@ -22,6 +22,8 @@ const RESULTS: &[&str] = &[
     "unsupported",
     "not_installed",
     "declined",
+    "no_session_evidence",
+    "status_unavailable",
 ];
 
 fn mode(action: &str, app_id: u32) -> Option<&'static str> {
@@ -37,6 +39,8 @@ fn mode(action: &str, app_id: u32) -> Option<&'static str> {
 fn report(mode: &str, out: &[u8]) -> (String, String) {
     let code = std::str::from_utf8(out).unwrap_or_default().trim();
     let detail = match code {
+        "no_session_evidence" => "雷神运行中，当前会话缺少有效加速记录",
+        "status_unavailable" => "无法核实雷神进程或读取本机状态",
         "declined" => "未同意本次雷神操作",
         "client_not_running" => "雷神未运行",
         "client_starting" => "正在启动雷神，尚未确认登录或加速",

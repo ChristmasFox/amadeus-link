@@ -20,7 +20,12 @@ function Clients {
     foreach ($p in @(Get-Process -Name leigod -ErrorAction SilentlyContinue)) {
         if ($p.SessionId -ne $session) {throw 'session'}
         if ($mode -eq 'status') {
-            [pscustomobject]@{Id=$p.Id;StartTime=[CollectorLeiGod]::VerifiedStart($p.Id,$exe)}
+            try { $created = [CollectorLeiGod]::VerifiedStart($p.Id,$exe) }
+            catch {
+                if (!(Get-Process -Id $p.Id -ErrorAction SilentlyContinue)) {continue}
+                throw
+            }
+            [pscustomobject]@{Id=$p.Id;StartTime=$created}
             continue
         }
         if ($p.Path -ne $exe) {throw 'session'}
@@ -83,18 +88,69 @@ function ParseEvents($lines, $born, $games, $target) {
     return @{state=$state; title=$title}
 }
 
+# Protocol records only. Never export a log line or infer success from a clock button.
+function RouteEvidence($lines, $born, $games, $target, [datetime]$now) {
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $format = "yyyy-MM-dd HH:mm:ss.fff"
+    $cutoff = $now.AddSeconds(-12).ToString($format,$culture)
+    $upper = $now.ToString($format,$culture)
+    for ($i=$lines.Length-1; $i -ge 0; $i--) {
+        if ($lines[$i] -notmatch '^\[(\d+)\]\[([\d :-]+\.\d+)\] \[\w+\] +\[socket\]: receive (.+)$') {continue}
+        $key = $Matches[1]
+        $stamp = $Matches[2]
+        $payload = $Matches[3]
+        if ($payload -ceq "heartbeat") {continue}
+        if (!$born.ContainsKey($key) -or $stamp -lt $born[$key]) {continue}
+        if ($stamp -lt $cutoff -or $stamp -gt $upper) {return}
+        try {
+            [void][datetime]::ParseExact($stamp,$format,$culture)
+            $record = $payload | ConvertFrom-Json -ErrorAction Stop
+        } catch {return}
+        if ($record.method -in 100006,100007) {return}
+        if ($record.method -ne 100008) {continue}
+        if ($record.code -ne 200) {return}
+        # Notification 7 is a live route sample, 1 is the acceleration result.
+        if ($record.notify -eq 7) {
+            if ($null -eq $record.data.line_delay -or $null -eq $record.data.timestamp) {return}
+        } elseif ($record.notify -eq 1) {
+            if (($record.data.acc_result -isnot [long] -and $record.data.acc_result -isnot [int]) -or
+                ($record.data.accinfo_code -isnot [long] -and $record.data.accinfo_code -isnot [int]) -or
+                $record.data.acc_result -ne 0 -or $record.data.accinfo_code -ne 0) {return}
+        } elseif ($record.notify -in 19,36) {continue}
+        else {return}
+        $id = [string]$record.data.game_id
+        if ($id -notmatch '^[1-9][0-9]{0,9}$') {return}
+        if ($target -and !$games.ContainsKey($id)) {return @{state='other_game'}}
+        return @{state='accelerated'}
+    }
+}
+
+function LogTail($file,$limit) {
+    if (![IO.File]::Exists($file)) {return}
+    $stream = [IO.File]::Open($file,'Open','Read','ReadWrite,Delete')
+    try {
+        $stream.Position = [Math]::Max([long]0, $stream.Length-$limit)
+        $reader = [IO.StreamReader]::new($stream,[Text.Encoding]::UTF8)
+        return ,($reader.ReadToEnd() -split '\r?\n')
+    } finally {$stream.Dispose()}
+}
+
 function Current {
     $born = @{}
-    foreach ($p in $clients) {$born[[string]$p.Id]=$p.StartTime.ToString('yyyy-MM-dd HH:mm:ss.fff')}
-    $log = [IO.Path]::Combine($base,'resources','llogs',('main-'+(Get-Date -Format 'yyyy-MM-dd')+'.log'))
-    if (![IO.File]::Exists($log)) {return @{state='unknown'}}
-    $stream = [IO.File]::Open($log,'Open','Read','ReadWrite')
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    foreach ($p in $clients) {$born[[string]$p.Id]=$p.StartTime.ToString('yyyy-MM-dd HH:mm:ss.fff',$culture)}
+    $day = [datetime]::Now.ToString('yyyy-MM-dd',$culture)
+    $dir = [IO.Path]::Combine($base,'resources','llogs')
+    $state = @{state='unknown'}
     try {
-        $stream.Position = [Math]::Max([long]0, $stream.Length-2000000)
-        $reader = [IO.StreamReader]::new($stream,[Text.Encoding]::UTF8)
-        $lines = $reader.ReadToEnd() -split '\r?\n'
-        return ParseEvents $lines $born $games $app
-    } finally {$stream.Dispose()}
+        $lines = LogTail ([IO.Path]::Combine($dir,"main-$day.log")) 2000000
+        $state = ParseEvents $lines $born $games $app
+    } catch { $state = @{state='unknown'} }
+    if ($state.state -ne 'unknown' -or $mode -eq 'pause') {return $state}
+    $lines = LogTail ([IO.Path]::Combine($dir,"socket-$day.log")) 65536
+    $route = RouteEvidence $lines $born $games $app ([datetime]::Now)
+    if ($route) {return $route}
+    return $state
 }
 
 function LoadWindow {
@@ -140,7 +196,10 @@ function Run {
     }
     if ($mode -eq 'open' -and !$app) {return 'client_running'}
     $before = Current
-    if ($mode -eq 'status') {return $before.state}
+    if ($mode -eq 'status') {
+        if ($before.state -eq 'unknown') {return 'no_session_evidence'}
+        return $before.state
+    }
     if ($mode -eq 'pause') {
         if ($before.state -ne 'accelerated') {return 'target_not_confirmed'}
         $labels = @($before.title)
@@ -151,8 +210,11 @@ function Run {
     }
     $result = [CollectorLeiGod]::Run($exe,$clients.Id,(@($mode)+$labels))
     if ($result -notin 'clicked','pause_verified') {return $result}
-    for ($i=0;$i -lt 12;$i++) {
-        if (Compare-Object @($clients.Id) @((Clients).Id)) {return 'unconfirmed'}
+    for ($i=0;$i -lt 20;$i++) {
+        $alive = @(Clients)
+        # Renderer churn does not invalidate evidence from the original live process.
+        $clients = @($clients | Where-Object { $alive.Id -contains $_.Id -and !$_.HasExited })
+        if (!$clients.Count) {return 'unconfirmed'}
         $after = Current
         if ($mode -eq 'start' -and $after.state -eq 'accelerated') {return 'accelerated'}
         if ($mode -eq 'pause' -and $result -eq 'pause_verified' -and $after.state -eq 'not_accelerated') {return 'paused'}
@@ -162,6 +224,6 @@ function Run {
 }
 
 try { $out = Run }
-catch { $out = 'unconfirmed' }
+catch { $out = if ($mode -eq 'status') {'status_unavailable'} else {'unconfirmed'} }
 finally { foreach ($file in $locks) {$file.Dispose()} }
 exit (100 + [Array]::IndexOf(($env:AMADEUS_BOOST_RESULTS -split ','),$out))
