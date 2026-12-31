@@ -11,6 +11,12 @@ class ProductVersion(unittest.TestCase):
     def test_release_notes(self):
         subprocess.run(["bash", ROOT / "scripts/amadeus-version.sh", "check"], check=True)
 
+    def test_release_body_starts_with_features(self):
+        body = subprocess.check_output(["bash", ROOT / "scripts/amadeus-version.sh", "notes"], text=True)
+        self.assertEqual(body.splitlines()[0], "✨ **新功能**")
+        self.assertNotIn("# Amadeus", body)
+        self.assertNotIn("<!--", body)
+
     def test_lab_carry_and_version_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -25,7 +31,7 @@ class ProductVersion(unittest.TestCase):
                 (base / "VERSION").write_text(old)
                 subprocess.run(["bash", script, "bump", bump], check=True, capture_output=True)
                 self.assertEqual((base / "VERSION").read_text().strip(), expected)
-            (base / "RELEASE_NOTES.md").write_text("# Amadeus Collector 1.9.0\n错误版本")
+            (base / "RELEASE_NOTES.md").write_text("<!-- Amadeus Link 1.9.0 -->\n错误版本")
             self.assertNotEqual(subprocess.run(["bash", script, "check"], capture_output=True).returncode, 0)
 
     def test_manifest_uses_installer_digest_and_rejects_source_revision(self):

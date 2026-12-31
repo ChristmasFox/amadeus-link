@@ -14,7 +14,7 @@ read_version() {
   [[ -f "$VERSION_FILE" ]] || fail "Missing version file: $VERSION_FILE"
   local value
   value="$(tr -d '[:space:]' < "$VERSION_FILE")"
-  [[ "$value" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "Invalid Collector SemVer: $value"
+  [[ "$value" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "Invalid Amadeus Link SemVer: $value"
   printf '%s\n' "$value"
 }
 
@@ -28,10 +28,10 @@ import sys
 version, filename = sys.argv[1:]
 text = Path(filename).read_text(encoding="utf-8")
 lines = text.splitlines()
-expected = f"# Amadeus Collector {version}"
+expected = f"<!-- Amadeus Link {version} -->"
 if not lines or lines[0].strip() != expected:
     raise SystemExit(f"Release notes must start with: {expected}")
-headings = [line for line in lines if line.startswith("# Amadeus Collector ")]
+headings = [line for line in lines if line.strip().startswith(("<!-- Amadeus Link ", "# "))]
 if len(headings) != 1:
     raise SystemExit("Release notes must describe one release only; do not append prior release entries")
 body = "\n".join(lines[1:]).strip()
@@ -58,16 +58,16 @@ Usage:
   ./scripts/amadeus-version.sh bump major
 
 Version policy:
-  VERSION is the Collector product version (SemVer format). The patch digit carries
+  VERSION is the Amadeus Link product version (SemVer format). The patch digit carries
   like a counter: a patch bump from x.y.9 (or a legacy patch above 9) goes to
   x.(y+1).0, never x.y.10. Otherwise patch adds one; minor increments minor
   and resets patch; major increments major and resets minor and patch. Only
   the patch digit carries; minor keeps counting (1.9.x -> 1.10.0 on a minor).
 
 After bumping, replace the first line and body of RELEASE_NOTES.md before a
-formal Collector release. The body is one release summary in Chinese; do not append
-prior release notes or repeat unchanged capabilities. Historical vX.Y.Z tags
-remain intact; new formal Collector tags use collector/vX.Y.Z.
+formal Amadeus Link release. The body is one release summary in Chinese; do not append
+prior release notes or repeat unchanged capabilities. Historical tags
+remain intact; new formal Amadeus Link tags use vX.Y.Z.
 USAGE
 }
 
@@ -119,7 +119,7 @@ PY
     mv "$temporary" "$VERSION_FILE"
     trap - EXIT
     printf 'VERSION=%s\n' "$next_version"
-    printf '%s\n' 'NEXT=replace RELEASE_NOTES.md with this Collector release only, then run check.'
+    printf '%s\n' 'NEXT=replace RELEASE_NOTES.md with this Amadeus Link release only, then run check.'
     ;;
   help|--help|-h|'')
     usage

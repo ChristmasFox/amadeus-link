@@ -1,4 +1,4 @@
-# Amadeus Collector 0.4.0
+<!-- Amadeus Link 0.4.0 -->
 
 ✨ **新功能**
 - 群友版更名为 Amadeus Link。从 Windows 开始菜单打开新版管理窗口，可查看概览、游戏服务、隐私与权限、设置。
