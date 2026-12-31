@@ -94,7 +94,7 @@ pub fn attempt(
         return Ok(Outcome::Cancelled);
     }
     mark("download");
-    let setup = Client::download(&format!("{root}/AmadeusCollector.exe"), release.size)
+    let setup = Client::download(&format!("{root}/Amadeus%20Link.exe"), release.size)
         .inspect_err(|_| mark("download_failed"))?;
     if !release.matches(&setup) {
         mark("invalid");
@@ -234,7 +234,7 @@ mod tests {
             let raw = std::fs::read(path.join("release.bin")).unwrap();
             let file = std::fs::read(path.join("Amadeus Link.exe")).unwrap();
             assert!(
-                verify(&raw, PUBLIC, "0.1.5")
+                verify(&raw, PUBLIC, "0.4.0")
                     .unwrap()
                     .unwrap()
                     .matches(&file)
