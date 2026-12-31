@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="collector/link/ui/mark.svg" width="80" height="80" alt="Amadeus Link 图标">
+  <img src="collector/link/ui/mark.png" width="80" height="80" alt="Amadeus Link 图标">
 </p>
 <h1 align="center">Amadeus Link</h1>
 <p align="center">在 Windows 上查看电脑连接质量、硬件读数和游戏状态，管理自己的远程控制权限。</p>
