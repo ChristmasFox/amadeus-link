@@ -65,6 +65,107 @@ class TestCollector(unittest.TestCase):
         self.assertEqual(self.post("/v1/confirm", {"challenge": claim["challenge"], "accept": True}),
                          {"state": "bound"})
 
+    def control_setup(self):
+        self.bind()
+        self.control = "/internal/control"
+        self.cmd = dict(self.me, op="submit", id=secrets.token_hex(32), action="launch", appId=578080)
+        self.sample = dict(metrics={"cpu_busy_percent": 1}, controlNonce=secrets.token_hex(32))
+
+    def test_control_binding_isolation_and_one_shot(self):
+        self.control_setup()
+        other_key = secrets.token_hex(32)
+        code = self.post("/v1/pair", key=other_key)["code"]
+        challenge = self.post("/internal/claim", dict(self.other, code=code))["challenge"]
+        other = dict(self.cmd, **self.other, action="shutdown", appId=0, id=secrets.token_hex(32))
+        self.assertEqual(self.post(self.control, other)["status"], "unbound")
+        self.post("/v1/confirm", dict(challenge=challenge, accept=True), key=other_key)
+        self.assertEqual(self.post(self.control, self.cmd)["status"], "unavailable")
+        for key in [self.key, other_key]:
+            self.post("/v1/push", self.sample, key=key)
+        self.assertEqual(self.post(self.control, self.cmd)["status"], "queued")
+        self.assertEqual(self.post(self.control, dict(self.cmd, **self.other))["status"], "rejected")
+        self.assertEqual(self.post(self.control, other)["status"], "queued")
+        self.now += 4
+        for key, body in [(other_key, other), (self.key, self.cmd)]:
+            sample = dict(self.sample, controlNonce=secrets.token_hex(32))
+            job = self.post("/v1/push", sample, key=key)["control"]
+            self.assertEqual(job, dict(id=body["id"], nonce=sample["controlNonce"], expires=self.now+11,
+                                       action=body["action"], appId=body["appId"]))
+            self.assertEqual(self.post(self.control, body)["status"], "delivered")
+            self.assertEqual(self.post(self.control, dict(body, id=secrets.token_hex(32)))["status"], "busy")
+        self.now += 4
+        self.assertNotIn("control", self.post("/v1/push", self.sample))
+        ack = dict(controlId=self.cmd["id"], result="launch_requested", detail="测试\n游戏")
+        self.post("/v1/status", ack, 409, key=other_key)
+        for changes in (dict(result="queued"), dict(result=[]), dict(detail="\x00"),
+                        dict(detail="x"*3001), dict(detail={}), dict(result="a"*41)):
+            self.post("/v1/status", dict(ack, **changes), 400)
+        self.post("/v1/status", ack)
+        self.post("/v1/status", ack, 409)
+        receipt = dict(self.cmd, op="receipt")
+        self.assertEqual(self.post(self.control, receipt), dict(status=ack["result"], detail=ack["detail"]))
+        self.assertEqual(self.post(self.control, dict(receipt, **self.other)), dict(status="unknown"))
+        self.post("/internal/revoke", self.me)
+        self.bind()
+        self.assertEqual(self.post(self.control, receipt), dict(status="unknown"))
+        self.assertEqual(self.post(self.control, self.cmd), dict(status="rejected"))
+
+    def test_control_protocol_and_expiry(self):
+        self.control_setup()
+        self.post(self.control, self.cmd, 401, key=self.key)
+        self.post(self.control, self.cmd, 404, server=self.public)
+        self.post("/v1/push", dict(self.sample, controlNonce="123"), 400)
+        for changes in (dict(action="shutdown"), dict(action="shell"), dict(id="x"), dict(appId=True),
+                        dict(action="boost_start", appId=0), dict(action="library"), dict(appId=-1),
+                        dict(appId=10000000), dict(target="not-me"), dict(action=[]), dict(op="queue")):
+            self.post(self.control, dict(self.cmd, **changes), 400)
+        self.post("/v1/push", self.sample)
+        self.assertEqual(self.post(self.control, self.cmd)["status"], "queued")
+        self.now += 16
+        self.assertEqual(self.post(self.control, self.cmd)["status"], "expired")
+        self.assertEqual(self.post(self.control, dict(self.cmd, id=secrets.token_hex(32)))["status"], "unavailable")
+        self.assertNotIn("control", self.post("/v1/push", self.sample))
+        next_cmd = dict(self.cmd, id=secrets.token_hex(32))
+        self.assertEqual(self.post(self.control, next_cmd)["status"], "queued")
+        self.now += 4
+        self.post("/v1/push", dict(metrics=self.sample["metrics"]))
+        self.assertEqual(self.post(self.control, next_cmd)["status"], "rejected")
+        self.now += 2
+        self.assertNotIn("control", self.post("/v1/push", self.sample))
+        cmd = dict(self.cmd, id=secrets.token_hex(32))
+        self.assertEqual(self.post(self.control, cmd)["status"], "queued")
+        self.now += 1
+        self.assertIn("control", self.post("/v1/push", self.sample))
+        self.now += 76
+        self.post("/v1/status", dict(controlId=cmd["id"], result="ok", detail=""), 409)
+        self.assertEqual(self.post(self.control, cmd)["status"], "unknown")
+        self.now += 310
+        self.store.run(None, {})
+        self.assertEqual(self.post(self.control, cmd)["status"], "rejected")
+
+    def test_control_exclusive_with_legacy_shutdown(self):
+        self.power_setup()
+        sample = dict(self.push, controlNonce=self.push["shutdownNonce"])
+        self.post("/v1/push", sample)
+        request = dict(self.me, op="submit", id=secrets.token_hex(32), action="shutdown", appId=0)
+        path = "/internal/control"
+        self.assertEqual(self.power(), "queued")
+        self.assertEqual(self.post(path, request)["status"], "busy")
+        self.now += 5
+        reply = self.post("/v1/push", sample)
+        self.assertIn("shutdown", reply)
+        self.assertNotIn("control", reply)
+        self.now += 91
+        self.post("/v1/push", sample)
+        self.assertEqual(self.post(path, request)["status"], "queued")
+        self.assertEqual(self.power(uid=secrets.token_hex(32)), "busy")
+        self.now += 5
+        reply = self.post("/v1/push", sample)
+        self.assertIn("control", reply)
+        self.assertNotIn("shutdown", reply)
+        self.post("/v1/status", dict(controlId=request["id"], result="shutdown_requested", detail=""))
+        self.assertEqual(self.post(path, dict(request, id=secrets.token_hex(32)))["status"], "busy")
+
     def power_setup(self):
         import hashlib
         self.bind()

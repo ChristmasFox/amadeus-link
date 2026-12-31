@@ -25,9 +25,18 @@
 
 成功返回 HTTP 200。参数错误返回 400，认证失败 401，未知路径或短码不可用 404，绑定冲突 409，正文过大 413，限流 429，存储暂时不可用 503。设备接口不接受外部提交的关机操作。
 
-## 正常关机
+## 本人电脑控制
 
-只有内部接口 /internal/shutdown 可由 Lab 请求关机。内部令牌与专用签名同时校验。数据库同目录私有文件 shutdown.json 权限 0600，必须同时固定已绑定的 person、device 摘要、目标网卡六字节的 SHA-256 摘要 adapter 及专用随机 key。缺失或不匹配时不可用，设备解绑时待处理项随之删除。
+新版通过私有监听器的 `POST /internal/control` 处理已确认绑定的本人请求。必须持有内部令牌。Lab 负责从可信发送者信息确定 personId，并只提交本人明确要求的动作。设备端没有选择收件人或提交动作的接口。
+
+* 请求仅含 personId、op（submit 或 receipt）、id（每条消息每个步骤稳定的 64 位小写十六进制编号）、action、appId。shutdown 和 library 的 appId 固定为 0。launch、close、update、boost_start 的 appId 为 1 至 9999999 的整数。boost_open、boost_pause、boost_status 还可使用 0。
+* 已绑定的设备启用控制时，随 /v1/push 发送随机的 64 位小写十六进制 controlNonce。最近 15 秒未报告就绪的设备无法接收新任务。新任务限 15 秒内交付，响应中的 control 包含 id、action、appId、nonce、expires（Unix 秒）。同一事务只交付一次。关闭控制后不再发送该字段，下次上报会撤销排队任务。撤销绑定即删除任务和回执，已交付的操作无法撤回。
+* 设备向 /v1/status 仅提交 controlId、result、detail。result 是 1 至 40 位小写英文、数字、下划线组成的代码，以英文字母开头。detail 为可打印文本，可含换行 LF，最多 3000 个 UTF-8 字节，允许空串。完整请求体上限 4096 字节。不上传路径、账号、窗口标题、凭据或原始日志。回执至迟在 expires 后 60 秒内送达。Lab 应将 detail 当作不可信的设备数据。
+* 返回 status，必要时附 detail。queued、delivered、busy、unbound、unavailable、unknown、expired、rejected 为服务保留状态，其余为设备回执。无回执不表示操作失败，禁止自动重试。任务按设备串行，关机保护间隔为 90 秒。任务与详情在 expires 后 5 分钟起定期清除，单独保留无身份的请求编号 24 小时防止重复交付。
+
+## 兼容旧版正常关机
+
+旧版内部接口 /internal/shutdown 供 Lab 请求关机。内部令牌与专用签名同时校验。数据库同目录私有文件 shutdown.json 权限 0600，必须同时固定已绑定的 person、device 摘要、目标网卡六字节的 SHA-256 摘要 adapter 及专用随机 key。缺失或不匹配时不可用，设备解绑时待处理项随之删除。
 
 设备开启功能时在 /v1/push 附加一次性 shutdownNonce。仅向匹配的已绑定客户端返回 15 秒有效的请求，事务内只交付一次，90 秒内不重复接受新请求。客户端核验本次随机数、有效期和网卡后只允许本机系统目录中的正常关机程序，参数固定，禁止强制关闭。通过 /v1/status 返回结果。回执丢失不能证明关机，禁止自动重发。
 

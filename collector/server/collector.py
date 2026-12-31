@@ -16,7 +16,7 @@ PAIR_SECONDS = 600
 SAMPLE_SECONDS = 600
 MAX_BODY = 4096
 PUBLIC = {"/v1/pair", "/v1/status", "/v1/confirm", "/v1/push", "/v1/reset"}
-PRIVATE = {"/internal/shutdown", "/internal/device", "/internal/claim", "/internal/query", "/internal/revoke"}
+PRIVATE = {"/internal/control", "/internal/shutdown", "/internal/device", "/internal/claim", "/internal/query", "/internal/revoke"}
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 CATALOG = Path(__file__).resolve().parent.parent.parent / "ibm5100" / "games.json"
 
@@ -182,7 +182,8 @@ def shutdown_request(db, policy, body, now):
                        (device, policy["person"], now-15, now)).fetchone()
     if not ready:
         return reply("no_shutdown")
-    if db.execute("SELECT 1 FROM shutdown_jobs WHERE expires>?", (now-75,)).fetchone():
+    if control_busy(db, device, now) or db.execute(
+            "SELECT 1 FROM shutdown_jobs WHERE expires>?", (now-75,)).fetchone():
         return reply("busy")
     db.execute("INSERT INTO shutdown_jobs VALUES(?,?,?,?)", (uid, device, now+15, "queued"))
     return reply("queued")
@@ -207,6 +208,88 @@ def power_push(db, policy, row, nonce, now):
     return result
 
 
+ACTIONS = ("shutdown", "library", "launch", "close", "update", "boost_open",
+           "boost_start", "boost_pause", "boost_status")
+RESERVED = ("queued", "delivered", "busy", "unbound", "unavailable", "unknown", "expired", "rejected")
+
+
+def control_request(db, row, body, now):
+    if (set(body) != {"op", "personId", "action", "id", "appId"}
+            or body["op"] not in ("submit", "receipt") or not hex64(body["id"])):
+        raise Failure()
+    uid, action, app = body["id"], body["action"], body["appId"]
+    if (action not in ACTIONS or type(app) is not int or not 0 <= app < 10_000_000
+            or (action in ("launch", "close", "update", "boost_start") and not app)
+            or (action in ("shutdown", "library") and app)):
+        raise Failure()
+    if not row or row["code"] is not None:
+        return {"status": "unbound"}
+    device = row["device"]
+    job = db.execute("""SELECT * FROM control_jobs WHERE id=? AND device=? AND action=? AND app=?""",
+                     (uid, device, action, app)).fetchone()
+    if job:
+        state = job["state"]
+        if state == "queued" and job["expires"] <= now:
+            state = "expired"
+        if state == "delivered" and job["expires"] + 60 < now:
+            state = "unknown"
+        reply = {"status": state}
+        if job["detail"]:
+            reply["detail"] = job["detail"]
+        return reply
+    if body["op"] == "receipt":
+        return {"status": "unknown"}
+    if db.execute("SELECT 1 FROM control_ids WHERE id=?", (uid,)).fetchone():
+        return {"status": "rejected"}
+    if not db.execute("SELECT 1 FROM control_ready WHERE device=? AND last_seen BETWEEN ? AND ?",
+                      (device, now-15, now)).fetchone():
+        return {"status": "unavailable"}
+    if control_busy(db, device, now) or db.execute(
+            "SELECT 1 FROM shutdown_jobs WHERE device=? AND expires>?", (device, now-75)).fetchone():
+        return {"status": "busy"}
+    # Keep a short-lived opaque ID tombstone even across unbind + rebind.
+    db.execute("INSERT INTO control_ids VALUES(?,?)", (uid, now+86400))
+    db.execute("INSERT INTO control_jobs VALUES(?,?,?,?,?,'queued','')", (uid, device, action, app, now+15))
+    return {"status": "queued"}
+
+
+def control_busy(db, device, now):
+    return db.execute("""SELECT 1 FROM control_jobs WHERE device=? AND (
+                (state='queued' AND expires>?) OR (state='delivered' AND expires>=?)
+                OR (action='shutdown' AND expires>?))""", (device, now, now-60, now-75)).fetchone()
+
+
+def control_push(db, device, nonce, now, result):
+    if nonce is None:
+        db.execute("DELETE FROM control_ready WHERE device=?", (device,))
+        db.execute("UPDATE control_jobs SET state='rejected' WHERE device=? AND state='queued'", (device,))
+        return result
+    if not hex64(nonce):
+        raise Failure()
+    db.execute("INSERT OR REPLACE INTO control_ready VALUES(?,?)", (device, now))
+    job = db.execute("SELECT * FROM control_jobs WHERE device=? AND state='queued' AND expires>?",
+                     (device, now)).fetchone()
+    if job and "shutdown" not in result:
+        db.execute("UPDATE control_jobs SET state='delivered' WHERE id=?", (job["id"],))
+        result["control"] = dict(id=job["id"], nonce=nonce, expires=job["expires"],
+                                 action=job["action"], appId=job["app"])
+    return result
+
+
+def control_result(db, device, body, now):
+    result, detail = body.get("result"), body.get("detail")
+    if (set(body) != {"controlId", "result", "detail"} or not hex64(body["controlId"])
+            or not isinstance(result, str) or not re.fullmatch("[a-z][a-z0-9_]{0,39}", result)
+            or result in RESERVED or not isinstance(detail, str)
+            or not detail.replace("\n", "").isprintable() or len(detail.encode()) > 3000):
+        raise Failure()
+    if not db.execute("""UPDATE control_jobs SET state=?,detail=? WHERE device=? AND id=?
+                          AND state='delivered' AND expires>=?""",
+                      (result, detail, device, body["controlId"], now-60)).rowcount:
+        raise Failure(409, "stale")
+    return {"state": "bound"}
+
+
 class Store:
     def __init__(self, path, catalog=CATALOG, clock=time.time):
         self.path, self.clock = path, clock
@@ -229,6 +312,14 @@ class Store:
                 CHECK (code IS NOT NULL OR person IS NOT NULL)
             )""")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS control_ready (
+                device TEXT PRIMARY KEY REFERENCES devices(device) ON DELETE CASCADE, last_seen INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS control_ids (
+                id TEXT PRIMARY KEY, expires INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS control_jobs (
+                id TEXT PRIMARY KEY, device TEXT NOT NULL REFERENCES devices(device) ON DELETE CASCADE,
+                action TEXT NOT NULL, app INTEGER NOT NULL, expires INTEGER NOT NULL,
+                state TEXT NOT NULL, detail TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS shutdown_ready (
                 device TEXT PRIMARY KEY REFERENCES devices(device) ON DELETE CASCADE, last_seen INTEGER NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS shutdown_jobs (
@@ -265,6 +356,8 @@ class Store:
                        (now - SAMPLE_SECONDS,))
             db.execute("DELETE FROM fps_diagnostics WHERE device IN (SELECT device FROM devices WHERE reported IS NULL)")
             if path is None:
+                db.execute("DELETE FROM control_jobs WHERE expires < ?", (now-300,))
+                db.execute("DELETE FROM control_ids WHERE expires < ?", (now,))
                 db.execute("DELETE FROM shutdown_jobs WHERE expires < ?", (now-86400,))
                 return
             if path == "/internal/shutdown":
@@ -276,7 +369,7 @@ class Store:
     def public(self, db, path, body, device, now):
         row = db.execute("SELECT * FROM devices WHERE device=?", (device,)).fetchone()
         if path == "/v1/push":
-            if set(body) - {"metrics", "history", "collectorVersion", "fpsDiagnostic", "shutdownNonce"} or "metrics" not in body or type(body.get("history", False)) is not bool:
+            if set(body) - {"metrics", "history", "collectorVersion", "fpsDiagnostic", "shutdownNonce", "controlNonce"} or "metrics" not in body or type(body.get("history", False)) is not bool:
                 raise Failure()
             if not row or row["code"] is not None:
                 raise Failure(409, "not_bound")
@@ -313,7 +406,10 @@ class Store:
                            (alias, now, json.dumps(history_values)))
                 # Bound disk usage during an extended database outage.
                 db.execute("DELETE FROM outbox.samples WHERE seq <= last_insert_rowid() - 50000")
-            return power_push(db, power_policy(self.policy), row, body.get("shutdownNonce"), now)
+            result = power_push(db, power_policy(self.policy), row, body.get("shutdownNonce"), now)
+            return control_push(db, device, body.get("controlNonce"), now, result)
+        if path == "/v1/status" and "controlId" in body:
+            return control_result(db, device, body, now)
         if path == "/v1/status" and "shutdownId" in body:
             if (set(body) != {"shutdownId", "result"} or not hex64(body["shutdownId"])
                     or body["result"] not in ("shutdown_requested", "declined")):
@@ -350,6 +446,8 @@ class Store:
     def private(self, db, path, body, now):
         person = person_key(body)
         row = db.execute("SELECT * FROM devices WHERE person=?", (person,)).fetchone()
+        if path == "/internal/control":
+            return control_request(db, row, body, now)
         if path == "/internal/claim":
             code = body.get("code")
             if (set(body) != {"personId", "code"} or not isinstance(code, str)
