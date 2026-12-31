@@ -99,7 +99,16 @@ function LoadWindow {
     foreach ($name in 'Foundation','Storage','Media','Graphics','Globalization') {
         $refs += [IO.Path]::Combine([Environment]::SystemDirectory,'WinMetadata',('Windows.'+$name+'.winmd'))
     }
-    Add-Type -TypeDefinition $source -ReferencedAssemblies $refs
+    # Windows PowerShell Add-Type tries to load .winmd as managed assemblies.
+    # Pass metadata to the Framework compiler as references only.
+    $compiler = [Microsoft.CSharp.CSharpCodeProvider]::new()
+    try {
+        $options = [CodeDom.Compiler.CompilerParameters]::new()
+        $options.GenerateInMemory = $true
+        $options.ReferencedAssemblies.AddRange([string[]]$refs)
+        $build = $compiler.CompileAssemblyFromSource($options, [string[]]@($source))
+        if ($build.Errors.HasErrors -or !$build.CompiledAssembly.GetType('CollectorLeiGod')) {throw 'window compilation'}
+    } finally {$compiler.Dispose()}
 }
 
 function Run {

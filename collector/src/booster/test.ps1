@@ -1,8 +1,8 @@
 # No Windows process or desktop interaction. Run with pwsh -NoProfile -File test.ps1.
 $ErrorActionPreference='Stop'
 $err=$null
-$ast=[System.Management.Automation.Language.Parser]::ParseFile(
-    [IO.Path]::Combine($PSScriptRoot,'control.ps1'),[ref]$null,[ref]$err)
+$ast=[System.Management.Automation.Language.Parser]::ParseInput(
+    [IO.File]::ReadAllText([IO.Path]::Combine($PSScriptRoot,'control.ps1')),[ref]$null,[ref]$err)
 if ($err) {throw $err[0]}
 foreach ($fn in $ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst]},$false)) {
     if ($fn.Name -in 'Catalog','ParseEvents','Current') {. ([scriptblock]::Create($fn.Extent.Text))}
@@ -38,3 +38,28 @@ try {
     [IO.File]::WriteAllText($path,$running)
     if ((Current).state -ne 'accelerated'){throw 'log'}
 } finally {[IO.Directory]::Delete($root,$true)}
+
+# Exercise the real Windows PowerShell loader without touching the desktop.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    foreach ($fn in $ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst]},$false)) {
+        if ($fn.Name -eq 'LoadWindow') {. ([scriptblock]::Create($fn.Extent.Text))}
+    }
+    $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Window.cs'))
+    LoadWindow
+    $detect = [CollectorLeiGod].GetMethod('WinterClose',[Reflection.BindingFlags]'NonPublic,Static')
+    $image = [Drawing.Bitmap]::new(1500,938)
+    $graphics = [Drawing.Graphics]::FromImage($image)
+    try {
+        $graphics.Clear([Drawing.Color]::Navy)
+        $graphics.FillRectangle([Drawing.Brushes]::Red,650,275,200,16)
+        $graphics.FillRectangle([Drawing.Brushes]::Gold,650,650,200,16)
+        $pen = [Drawing.Pen]::new([Drawing.Color]::White,2)
+        $graphics.DrawEllipse($pen,1075,227,34,34)
+        if (!$detect.Invoke($null,@($image)).IsEmpty) {throw 'missing cross'}
+        $graphics.DrawLine($pen,1086,238,1098,250)
+        $graphics.DrawLine($pen,1098,238,1086,250)
+        if ($detect.Invoke($null,@($image)).IsEmpty) {throw 'missing close'}
+        $graphics.FillRectangle([Drawing.Brushes]::Blue,650,275,200,16)
+        if (!$detect.Invoke($null,@($image)).IsEmpty) {throw 'unrelated dialog'}
+    } finally {$pen.Dispose(); $graphics.Dispose(); $image.Dispose()}
+}
