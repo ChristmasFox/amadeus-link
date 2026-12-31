@@ -110,6 +110,18 @@ class TestCollector(unittest.TestCase):
         self.assertEqual(self.post(self.control, receipt), dict(status="unknown"))
         self.assertEqual(self.post(self.control, self.cmd), dict(status="rejected"))
 
+    def test_followup_after_long_acceleration(self):
+        self.control_setup()
+        self.post("/v1/push", self.sample)
+        boost = dict(self.cmd, action="boost_start")
+        self.assertEqual(self.post(self.control, boost)["status"], "queued")
+        self.now += 6
+        self.assertIn("control", self.post("/v1/push", self.sample))
+        self.now += 30
+        self.post("/v1/status", dict(controlId=boost["id"], result="accelerated", detail=""))
+        launch = dict(self.cmd, id=secrets.token_hex(32))
+        self.assertEqual(self.post(self.control, launch)["status"], "queued")
+
     def test_control_protocol_and_expiry(self):
         self.control_setup()
         self.post(self.control, self.cmd, 401, key=self.key)

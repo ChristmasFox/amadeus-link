@@ -287,6 +287,9 @@ def control_result(db, device, body, now):
                           AND state='delivered' AND expires>=?""",
                       (result, detail, device, body["controlId"], now-60)).rowcount:
         raise Failure(409, "stale")
+    # A verified receipt is fresh evidence after a long foreground task.
+    # Never re-enable a device whose latest push omitted the capability.
+    db.execute("UPDATE control_ready SET last_seen=? WHERE device=?", (now, device))
     return {"state": "bound"}
 
 

@@ -51,7 +51,7 @@ Function .onInit
   !insertmacro Initialize
   !ifndef LOCAL_TEST
     ${IfNot} ${Silent}
-      MessageBox MB_OKCANCEL|MB_ICONINFORMATION "本版默认支持绑定本人通过 Kurisu 请求正常关机。仅对单独授权且网卡匹配的设备生效，收到本人明确请求后不再确认。可以在采集器管理窗口关闭此功能。" IDOK +2
+      MessageBox MB_OKCANCEL|MB_ICONINFORMATION "默认允许绑定本人通过 Kurisu 请求正常关机、查询 Steam 游戏库、启动或退出游戏、请求更新和操作雷神。明确请求后不再确认，加速可能消耗时长。可在管理窗口关闭。" IDOK +2
       Abort
     ${EndIf}
   !endif
