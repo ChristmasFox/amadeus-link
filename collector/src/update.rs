@@ -232,7 +232,7 @@ mod tests {
         if let Some(folder) = std::env::var_os("AMADEUS_VERIFY_RELEASE") {
             let path = std::path::PathBuf::from(folder);
             let raw = std::fs::read(path.join("release.bin")).unwrap();
-            let file = std::fs::read(path.join("AmadeusCollector.exe")).unwrap();
+            let file = std::fs::read(path.join("Amadeus Link.exe")).unwrap();
             assert!(
                 verify(&raw, PUBLIC, "0.1.5")
                     .unwrap()

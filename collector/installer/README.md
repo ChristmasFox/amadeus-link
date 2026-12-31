@@ -5,8 +5,10 @@
 ```sh
 brew install mingw-w64 makensis p7zip
 rustup target add x86_64-pc-windows-gnu
-AMADEUS_COLLECTOR_HOST=collector.example.invalid python3 installer/build.py --output /tmp/AmadeusCollector.exe
+AMADEUS_COLLECTOR_HOST=collector.example.invalid python3 installer/build.py --output "/tmp/Amadeus Link.exe"
 ```
+
+省略 `--output` 时默认输出到 `~/Downloads/Amadeus Link.exe`。正式发布时保留旧客户端使用的兼容地址，两个文件回下载校验后才更新签名。
 
 示例地址以 .invalid 结尾，生成仅供本地检测的安装包，禁用联网绑定和登录自启，正式打包时将其换成实际的 HTTPS 接收域名。构建脚本只接受不带端口、路径和协议的域名。输出文件必须位于仓库外且尚不存在。构建不签名，不发布安装包。
 

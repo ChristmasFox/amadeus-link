@@ -10,7 +10,7 @@ UninstallIcon "link.ico"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\AmadeusCollector"
 
 Name "${APP} ${VERSION}"
-OutFile "AmadeusCollector.exe"
+OutFile "Amadeus Link.exe"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 AutoCloseWindow true

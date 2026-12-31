@@ -138,7 +138,7 @@ def package(stage, version):
     options = ["-DLOCAL_TEST"] if os.environ["AMADEUS_COLLECTOR_HOST"].endswith(".invalid") else []
     subprocess.run(["makensis", "-WX", "-V2", f"-DVERSION={version}", *options, "setup.nsi"],
                    cwd=stage, check=True)
-    exe = stage / "AmadeusCollector.exe"
+    exe = stage / "Amadeus Link.exe"
     subprocess.run(["7z", "x", "-overify", exe], cwd=stage, check=True, stdout=subprocess.DEVNULL)
     payload = stage / "payload"
     for f in payload.rglob("*"):
@@ -149,7 +149,7 @@ def package(stage, version):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path, default=Path.home() / "Downloads" / "Amadeus Link.exe")
     args = parser.parse_args()
     endpoint(os.getenv("AMADEUS_COLLECTOR_HOST", ""))
     if not os.environ["AMADEUS_COLLECTOR_HOST"].endswith(".invalid") and not re.fullmatch(

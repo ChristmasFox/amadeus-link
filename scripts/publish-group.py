@@ -6,8 +6,10 @@ import re
 import subprocess
 import tempfile
 import urllib.request
+from urllib.parse import quote
 
-NAME = "AmadeusCollector.exe"
+NAME = "Amadeus Link.exe"
+LEGACY_NAME = "AmadeusCollector.exe"
 REMOTE = """
 import grp, hashlib, os, pathlib, sys, tempfile
 root = pathlib.Path('/var/lib/caddy/file-share')
@@ -18,7 +20,7 @@ dest.mkdir(mode=0o750,exist_ok=True)
 assert dest.resolve()==dest and dest.stat().st_uid==0
 os.chown(dest,0,gid)
 os.chmod(dest,0o750)
-allowed={'AmadeusCollector.exe','release.bin'}
+allowed={'Amadeus Link.exe','AmadeusCollector.exe','release.bin'}
 assert sys.argv[3] in allowed
 target=dest/sys.argv[3]
 assert all(p.name in allowed and p.is_file() and not p.is_symlink() for p in dest.iterdir())
@@ -105,15 +107,15 @@ def main():
             subprocess.run(["cargo", "test", "--locked", "--bin", "amadeus-collector",
                             "update::tests::published_file", "--", "--exact"], cwd=root,
                            env=dict(os.environ, AMADEUS_VERIFY_RELEASE=tmp), check=True)
-        for name, body in [(NAME, data), ("release.bin", manifest)]:
+        for name, body in [(NAME, data), (LEGACY_NAME, data), ("release.bin", manifest)]:
             command = shlex.join(["sudo", "-n", "python3", "-I", "-c", REMOTE, channel,
                                   hashlib.sha256(body).hexdigest(), name])
             subprocess.run(["ssh", "amadeus-gateway", command], input=body, check=True)
-            url = f"https://share.nyannyan.top/share/collector-{channel}/{name}"
+            url = f"https://share.nyannyan.top/share/collector-{channel}/{quote(name)}"
             with urllib.request.urlopen(url, timeout=45) as response:
                 if response.geturl() != url or response.read(len(body)+1) != body:
                     raise SystemExit("Download did not match")
-        print(f"https://share.nyannyan.top/share/collector-{channel}/{NAME}")
+        print(f"https://share.nyannyan.top/share/collector-{channel}/{quote(NAME)}")
 
 
 if __name__ == "__main__":
