@@ -94,6 +94,10 @@ public class CollectorLeiGod {
         if(right-left<45 || bottom-top<16 || right-left>width/7 ||
            (right-left)<(bottom-top)*2 || (right-left)>(bottom-top)*4)return Point.Empty;
         var box=new Rectangle(left,top,right-left+1,bottom-top+1);
+        if(ContrastText(image,box)=="暂停时长")return new Point((left+right)/2,(top+bottom)/2);
+        return Point.Empty;
+    }
+    static string ContrastText(Bitmap image, Rectangle box) {
         using(var crop=new Bitmap(box.Width*3+48,box.Height*3+48,PixelFormat.Format32bppRgb)){
             using(var g=Graphics.FromImage(crop)){
                 g.Clear(Color.White);
@@ -103,10 +107,8 @@ public class CollectorLeiGod {
                 var c=crop.GetPixel(x,y);
                 crop.SetPixel(x,y,c.G>145 && c.B>145 ? Color.Black : Color.White);
             }
-            var lines=Recognize(crop);
-            if(Normalize(lines.Text)=="暂停时长")return new Point((left+right)/2,(top+bottom)/2);
+            return Normalize(Recognize(crop).Text);
         }
-        return Point.Empty;
     }
     static Point promo;
     static bool dismissed;
@@ -149,7 +151,7 @@ public class CollectorLeiGod {
         }
         return found;
     }
-    static OcrResult Read() {
+    static OcrResult Read(bool timer=false) {
         Rectangle r;
         int pid;
         GetWindowThreadProcessId(win, out pid);
@@ -161,6 +163,11 @@ public class CollectorLeiGod {
                 bool ok = PrintWindow(win,h,3);
                 g.ReleaseHdc(h);
                 if (!ok) throw new InvalidOperationException();
+            }
+            if(timer){
+                timerBox=GameClockBox(bitmap);
+                croppedSeconds=timerBox.IsEmpty ? -1 : ElapsedSeconds(ContrastText(bitmap,timerBox));
+                return Recognize(bitmap);
             }
             clockPoint=PauseControl(bitmap);
             dimmed=clockPoint.IsEmpty && !BrightClock(bitmap);
@@ -256,34 +263,73 @@ public class CollectorLeiGod {
     static bool Advanced(int first,int second,double elapsed) {
         return first>=0 && second>first && elapsed>=1 && elapsed<8 && Math.Abs(second-first-elapsed)<1.5;
     }
-    static int TimerSample() {
+    static string timerFailure;
+    static int croppedSeconds;
+    static Rectangle timerBox;
+    static Rectangle GameClockBox(Bitmap image) {
+        int w=image.Width,h=image.Height;
+        int left=w,top=h,right=0,bottom=0,count=0;
+        for(int y=h*45/100;y<h*63/100;y+=2)for(int x=w*19/100;x<w*40/100;x+=2){
+            var p=image.GetPixel(x,y);
+            if(p.R<175 || p.R-p.G<95 || p.R-p.B<65)continue;
+            left=Math.Min(left,x); right=Math.Max(right,x);
+            top=Math.Min(top,y); bottom=Math.Max(bottom,y); count++;
+        }
+        int width=right-left+1,height=bottom-top+1;
+        if(width<w*.12 || width>w*.21 || height<h*.04 || height>h*.095 ||
+           width<height*3 || width>height*6 || count*4<width*height*.72)return Rectangle.Empty;
+        return new Rectangle(left,top,width,height);
+    }
+    static bool GameHeader(OcrResult data) {
+        foreach(var line in data.Lines){
+            var point=Center(line);
+            if(point.X<bounds.Width*.25 || point.X>bounds.Width*.70 ||
+               point.Y<bounds.Height*.08 || point.Y>bounds.Height*.20)continue;
+            string text=Normalize(line.Text);
+            foreach(string name in request.Skip(1)){
+                var title=Normalize(name);
+                if(title.Length!=0 && (text==title || text==title+"Steam/Epic"))return true;
+            }
+        }
+        return false;
+    }
+    static int TimerSample(out int crop) {
+        crop=-1;
         Rectangle current;
+        timerFailure="window_unavailable";
         if(!GetClientRect(win,out current) || current!=bounds || IsIconic(win) || !IsWindowVisible(win))return -1;
-        var data=Read();
-        Point ignore;
-        if(Decide(data,out ignore)!="timing")return -1;
+        timerFailure="capture_failed";
+        var data=Read(true);
+        if(timerBox.IsEmpty){timerFailure="timer_missing";return -1;}
+        if(!GameHeader(data)){timerFailure="title_unverified";return -1;}
+        timerFailure="timer_unreadable";
         int found=-1;
         foreach(var line in data.Lines) {
-            var p=Center(line);
-            if(p.X<bounds.Width*.22 || p.X>bounds.Width*.38 ||
-               p.Y<bounds.Height*.46 || p.Y>bounds.Height*.62)continue;
+            if(!timerBox.Contains(Center(line)))continue;
             int seconds=ElapsedSeconds(line.Text);
             if(seconds<0)continue;
             if(found>=0)return -1;
             found=seconds;
         }
+        crop=croppedSeconds;
         return found;
     }
     static bool TimerAdvanced() {
         try {
             var elapsed=Stopwatch.StartNew();
-            int first=TimerSample();
-            if(first<0)return false;
+            int firstCrop, secondCrop;
+            int first=TimerSample(out firstCrop);
+            if(first<0 && firstCrop<0)return false;
+            var box=timerBox;
             Thread.Sleep(1350);
             double interval=elapsed.Elapsed.TotalSeconds;
-            int second=TimerSample();
+            int second=TimerSample(out secondCrop);
+            if(second<0 && secondCrop<0)return false;
+            timerFailure="timer_unstable";
             var matches=Targets();
-            return matches.Count==1 && matches[0]==win && Advanced(first,second,interval);
+            // Compare like with like: magnification can systematically change a digit.
+            return matches.Count==1 && matches[0]==win && box==timerBox &&
+                (Advanced(first,second,interval) || Advanced(firstCrop,secondCrop,interval));
         } catch(Exception) {return false;}
     }
     // Read-only: no activation, restore, input or changes to the selected game.
@@ -299,7 +345,7 @@ public class CollectorLeiGod {
             win=targets[0];
             GetWindowThreadProcessId(win,out owner);
             if(!ids.Contains(owner) || !GetClientRect(win,out bounds) || IsIconic(win))return "window_unavailable";
-            return TimerAdvanced() ? "accelerated" : "no_session_evidence";
+            return TimerAdvanced() ? "accelerated" : (timerFailure ?? "no_session_evidence");
         } catch(Exception) {return "status_unavailable";}
     }
     static void InspectOnce() {

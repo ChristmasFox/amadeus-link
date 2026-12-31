@@ -22,6 +22,11 @@ const RESULTS: &[&str] = &[
     "unsupported",
     "not_installed",
     "declined",
+    "capture_failed",
+    "timer_missing",
+    "title_unverified",
+    "timer_unreadable",
+    "timer_unstable",
     "window_unavailable",
     "no_session_evidence",
     "status_unavailable",
@@ -40,6 +45,11 @@ fn mode(action: &str, app_id: u32) -> Option<&'static str> {
 fn report(mode: &str, out: &[u8]) -> (String, String) {
     let code = std::str::from_utf8(out).unwrap_or_default().trim();
     let detail = match code {
+        "capture_failed" => "无法读取雷神窗口画面",
+        "timer_missing" => "未找到详情页的红色加速计时器",
+        "title_unverified" => "未能核实雷神当前游戏名称",
+        "timer_unreadable" => "未能读清游戏加速计时",
+        "timer_unstable" => "未能确认游戏计时持续递增",
         "window_unavailable" => "请展开雷神并停留在目标游戏加速详情页后复查",
         "no_session_evidence" => "雷神运行中，当前会话缺少有效加速记录",
         "status_unavailable" => "无法核实雷神进程或读取本机状态",
@@ -47,7 +57,7 @@ fn report(mode: &str, out: &[u8]) -> (String, String) {
         "client_not_running" => "雷神未运行",
         "client_starting" => "正在启动雷神，尚未确认登录或加速",
         "client_running" => "雷神进程已运行",
-        "accelerated" => "本次雷神会话记录已加速，时长可能持续消耗",
+        "accelerated" => "已确认本次雷神会话正在加速，时长可能持续消耗",
         "other_game" => "当前正在加速其他游戏",
         "not_accelerated" => "未在加速，计时状态需单独核实",
         "paused" if mode == "pause" => "雷神界面已恢复开启时长，日志确认停止加速",

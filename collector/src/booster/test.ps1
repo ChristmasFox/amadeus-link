@@ -93,6 +93,12 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
     $image = [Drawing.Bitmap]::new(1500,938)
     $graphics = [Drawing.Graphics]::FromImage($image)
     try {
+        $clock = [CollectorLeiGod].GetMethod('GameClockBox',$flags)
+        $graphics.Clear([Drawing.Color]::Navy)
+        $graphics.FillRectangle([Drawing.Brushes]::Red,1050,12,110,38)
+        if (!$clock.Invoke($null,@($image)).IsEmpty) {throw 'account clock'}
+        $graphics.FillRectangle([Drawing.Brushes]::Red,320,480,245,58)
+        if (!$clock.Invoke($null,@($image)).Contains(445,512)) {throw 'game clock'}
         $graphics.Clear([Drawing.Color]::Navy)
         $graphics.FillRectangle([Drawing.Brushes]::Red,650,275,200,16)
         $graphics.FillRectangle([Drawing.Brushes]::Gold,650,650,200,16)
