@@ -110,6 +110,46 @@ class TestCollector(unittest.TestCase):
         self.assertEqual(self.post(self.control, receipt), dict(status="unknown"))
         self.assertEqual(self.post(self.control, self.cmd), dict(status="rejected"))
 
+    def test_exit_needs_a_capable_client_at_submission_and_delivery(self):
+        self.control_setup()
+        request = dict(self.cmd, action="boost_exit", appId=0)
+        legacy = dict(self.sample, collectorVersion="0.4.9")
+        current = dict(self.sample, collectorVersion="0.5.0")
+        self.post("/v1/push", legacy)
+        self.assertEqual(self.post(self.control, request)["status"], "upgrade_required")
+        self.now += 4
+        self.post("/v1/push", current)
+        self.assertEqual(self.post(self.control, request)["status"], "queued")
+        self.now += 4
+        self.assertNotIn("control", self.post("/v1/push", legacy))
+        self.assertEqual(self.post(self.control, dict(request, op="receipt"))["status"], "upgrade_required")
+        self.now += 4
+        self.post("/v1/push", dict(current, collectorVersion="0.10.0"))
+        named = dict(request, id=secrets.token_hex(32), appId=578080)
+        self.assertEqual(self.post(self.control, named)["status"], "queued")
+        self.now += 4
+        job = self.post("/v1/push", current)["control"]
+        self.assertEqual((job["action"], job["appId"]), ("boost_exit", 578080))
+        self.post("/v1/status", dict(controlId=job["id"], result="booster_exited", detail=""))
+        self.assertEqual(self.post(self.control, dict(named, op="receipt"))["status"], "booster_exited")
+
+    def test_steam_status_is_read_only_and_versioned(self):
+        self.control_setup()
+        request = dict(self.cmd, action="steam_status", appId=0)
+        self.post(self.control, dict(request, appId=1), 400)
+        self.post("/v1/push", self.sample)
+        self.assertEqual(self.post(self.control, request)["status"], "upgrade_required")
+        self.now += 4
+        sample = dict(self.sample, collectorVersion="0.5.0")
+        self.post("/v1/push", sample)
+        self.assertEqual(self.post(self.control, request)["status"], "queued")
+        self.now += 4
+        job = self.post("/v1/push", sample)["control"]
+        self.assertEqual((job["action"], job["appId"]), ("steam_status", 0))
+        self.post("/v1/status", dict(controlId=job["id"], result="upgrade_required", detail=""), 400)
+        self.post("/v1/status", dict(controlId=job["id"], result="ready", detail=""))
+        self.assertEqual(self.post(self.control, dict(request, op="receipt")), {"status": "ready"})
+
     def test_followup_after_long_acceleration(self):
         self.control_setup()
         self.post("/v1/push", self.sample)

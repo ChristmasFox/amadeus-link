@@ -356,6 +356,13 @@ fn submit(
 
 pub fn execute(action: &str, app_id: u32) -> (String, String) {
     let start = Instant::now();
+    if action == "steam_status" && app_id == 0 {
+        let status = match steam_client() {
+            Some(cat) => ready(&cat, start).map_or_else(|e| e, |_| "ready"),
+            None => "steam_unavailable",
+        };
+        return (status.into(), String::new());
+    }
     let Some(cat) = catalog() else {
         return ("steam_unavailable".into(), String::new());
     };

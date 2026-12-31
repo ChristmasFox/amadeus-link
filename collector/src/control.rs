@@ -44,9 +44,9 @@ fn parse<'a>(reply: &'a Value, nonce: &str, now: u64) -> Option<Job<'a>> {
         return None;
     }
     match action {
-        "library" | "shutdown" if app_id == 0 => (),
+        "library" | "steam_status" | "shutdown" if app_id == 0 => (),
         "launch" | "close" | "update" | "boost_start" if app_id != 0 => (),
-        "boost_open" | "boost_pause" | "boost_status" => (),
+        "boost_open" | "boost_pause" | "boost_exit" | "boost_status" => (),
         _ => return None,
     }
     Some(Job {
@@ -86,10 +86,10 @@ impl Job<'_> {
                 };
                 (result.into(), String::new())
             }
-            "library" | "launch" | "close" | "update" => {
+            "library" | "steam_status" | "launch" | "close" | "update" => {
                 crate::games::execute(self.action, self.app_id)
             }
-            "boost_start" | "boost_open" | "boost_pause" | "boost_status" => {
+            "boost_start" | "boost_open" | "boost_pause" | "boost_exit" | "boost_status" => {
                 crate::booster::execute(self.action, self.app_id)
             }
             _ => ("declined".into(), String::new()),
@@ -116,6 +116,7 @@ impl Job<'_> {
                     | "unknown"
                     | "expired"
                     | "rejected"
+                    | "upgrade_required"
             ) {
             result
         } else {
@@ -167,6 +168,9 @@ mod tests {
             ("boost_start", 3),
             ("boost_open", 0),
             ("boost_pause", 1),
+            ("boost_exit", 0),
+            ("boost_exit", 578080),
+            ("steam_status", 0),
             ("boost_status", 0),
             ("shutdown", 0),
             ("library", 0),
@@ -179,6 +183,8 @@ mod tests {
             ("close", 0),
             ("update", 0),
             ("boost_start", 0),
+            ("boost_exit", 10_000_000),
+            ("steam_status", 1),
             ("shutdown", 1),
             ("library", 1),
             ("exec", 0),
@@ -221,7 +227,15 @@ mod tests {
     fn detail_is_bounded_after_encoding() {
         let data = reply("library", 0);
         let job = parse(&data, &"a".repeat(64), 100).unwrap();
-        for invalid in ["", "unknown", "queued", "delivered", "busy", "bad result"] {
+        for invalid in [
+            "",
+            "unknown",
+            "queued",
+            "delivered",
+            "busy",
+            "bad result",
+            "upgrade_required",
+        ] {
             assert_eq!(job.receipt(invalid, "")["result"], "unconfirmed");
         }
         for s in ["🧑", "中", "a", "\"", "\n"] {

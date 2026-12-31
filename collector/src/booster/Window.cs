@@ -281,12 +281,8 @@ public class CollectorLeiGod {
            HasLabel(data,"开始加速",false))return Point.Empty;
         return clockPoint;
     }
-    static string Pause() {
-        if(!GetClientRect(win,out bounds))return "window_unavailable";
-        var first=PausePoint();
-        if(first.IsEmpty)return dimmed ? "obstructed" : "needs_attention";
-        Thread.Sleep(200);
-        if(PausePoint()!=first || !Idle() || InputTime()!=lastInput)return "unsafe_or_changed";
+    static void CheckWindow() {
+        if(!Idle() || InputTime()!=lastInput)throw new InvalidOperationException();
         int pid;
         Rectangle current;
         GetWindowThreadProcessId(win,out pid);
@@ -297,13 +293,31 @@ public class CollectorLeiGod {
         if(matches.Count!=1 || matches[0]!=win || pid!=owner || IsIconic(win) || !IsWindowVisible(win) || !GetClientRect(win,out current) ||
            bounds!=current) throw new InvalidOperationException();
         if(InputTime()!=lastInput)throw new InvalidOperationException();
+    }
+    static bool Paused() {
+        var data=Read();
+        return !dimmed && clockPoint.IsEmpty && HasLabel(data,"开启时长",true);
+    }
+    static string CheckedExit(bool close) {
+        if(!Paused())return dimmed ? "obstructed" : "pause_required";
+        Thread.Sleep(250);
+        if(!Paused())return "unsafe_or_changed";
+        CheckWindow();
+        if(!close)return "already_paused";
+        return PostMessage(win,0x0010,IntPtr.Zero,IntPtr.Zero) ? "close_sent" : "paused_exit_unconfirmed";
+    }
+    static string Pause() {
+        var first=PausePoint();
+        if(first.IsEmpty)return dimmed ? "obstructed" : "needs_attention";
+        Thread.Sleep(200);
+        if(PausePoint()!=first)return "unsafe_or_changed";
+        CheckWindow();
         var pos=(IntPtr)((first.Y<<16)|first.X);
         if(!PostMessage(win,512,IntPtr.Zero,pos) || !PostMessage(win,513,(IntPtr)1,pos) ||
            !PostMessage(win,514,IntPtr.Zero,pos))throw new InvalidOperationException();
         Thread.Sleep(1350);
         for(int i=0;i<4;i++) {
-            var after=Read();
-            if(!dimmed && clockPoint.IsEmpty && HasLabel(after,"开启时长",true))return "pause_verified";
+            if(Paused())return "pause_verified";
             Thread.Sleep(400);
         }
         return "unconfirmed";
@@ -377,7 +391,8 @@ public class CollectorLeiGod {
                 using(var process=Process.Start(info)) { Thread.Sleep(ids.Length==0 ? 1800 : 400); }
                 return "sent";
             }
-            if(action!="pause" || String.IsNullOrEmpty(value))return "unsupported";
+            if(action!="exit" && action!="check_paused" &&
+               (action!="pause" || String.IsNullOrEmpty(value)))return "unsupported";
             titles=new[]{value};
             var targets=Targets();
             if (targets.Count!=1)return "obstructed";
@@ -385,7 +400,8 @@ public class CollectorLeiGod {
             GetWindowThreadProcessId(win,out owner);
             restore=IsIconic(win);
             if (restore) {ShowWindowAsync(win,4);Thread.Sleep(900);}
-            return Pause();
+            if(!GetClientRect(win,out bounds))return "window_unavailable";
+            return action=="pause" ? Pause() : CheckedExit(action=="exit");
         } catch(Exception) {return "unconfirmed";}
         finally {
             if (restore) {

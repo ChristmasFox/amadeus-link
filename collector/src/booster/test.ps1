@@ -48,6 +48,15 @@ function FakeSend($op,$value) {
     $script:online = $true
     $stamp = [datetime]::Now.ToString('yyyy-MM-dd HH:mm:ss.fff')
     $header = "[15][$stamp] [info] "
+    if ($op -eq 'check_paused') {
+        if ($script:clockPaused) {return 'already_paused'}
+        return 'pause_required'
+    }
+    if ($op -eq 'exit') {
+        if (!$script:clockPaused) {return 'pause_required'}
+        if (!$script:tray) {$script:online = $false}
+        return 'close_sent'
+    }
     if ($op -eq 'pause') {
         [IO.File]::AppendAllText($path,$header+"notify [accelerating-status-change] {""status"":""normal"",""id"":""7""}"+[char]10)
         return 'pause_verified'
@@ -281,7 +290,25 @@ try {
     [IO.File]::Delete($regionFile)
     if ((Run) -ne 'ambiguous_game' -or $calls.Count) {throw 'guessed region'}
     $mode = 'pause'
-    if ((Run) -ne 'target_not_confirmed' -or $calls.Count) {throw 'blind pause'}
+    if ((Run) -ne 'pause_required' -or ($calls -join ',') -cne 'check_paused/') {throw 'blind pause'}
+    $script:calls = @()
     [IO.File]::WriteAllText($path,$running.Replace('2020-10-30 10:01:00.000',$stamp)+[char]10)
+    $mode = 'exit'
+    if ((Run) -ne 'pause_required' -or $calls.Count) {throw 'exit while active'}
+    $mode = 'pause'
     if ((Run) -ne 'paused' -or ($calls -join ',') -cne 'pause/Example') {throw 'verified pause'}
+    $script:calls = @()
+    $app = 0
+    $mode = 'exit'
+    if ((Run) -ne 'pause_required' -or ($calls -join ',') -cne 'exit/') {throw 'trusted an old pause'}
+    $script:clockPaused = $true
+    $mode = 'pause'
+    if ((Run) -ne 'already_paused') {throw 'toggled a paused clock'}
+    $mode = 'exit'
+    $script:tray = $true
+    if ((Run) -ne 'paused_exit_unconfirmed') {throw 'tray counted as exit'}
+    function Start-Sleep($Milliseconds) {}
+    $script:tray = $false
+    if ((Run) -ne 'booster_exited') {throw 'missed exit'}
+    if ((Run) -ne 'client_not_running' -or ($calls -join ',') -cne 'exit/,check_paused/,exit/,exit/') {throw 'exit relaunched client'}
 } finally {[IO.Directory]::Delete($root,$true)}

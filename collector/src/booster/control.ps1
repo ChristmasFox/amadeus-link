@@ -19,7 +19,7 @@ function Verified($file, $hash) {
 
 function Clients {
     $live = @{}
-    foreach ($p in @(Get-Process -Name leigod -ErrorAction SilentlyContinue)) {
+    foreach ($p in [Diagnostics.Process]::GetProcessesByName('leigod')) {
         if ($p.SessionId -ne $session) {throw 'session'}
         try { $live[[string]$p.Id] = $worker::VerifiedStart($p.Id,$exe) }
         catch { if (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) {throw} }
@@ -320,7 +320,7 @@ function Current($mark) {
     $born = SessionStarts $mark
     $state = Evidence 'main' $mark $born
     if (!$state) {$state=@{state='unknown'; stamp=''}}
-    if ($mode -eq 'pause') {return $state}
+    if ($mode -in 'pause','exit') {return $state}
     $route = Evidence 'socket' $mark $born
     if (Newer $route $state) {return $route}
     return $state
@@ -394,8 +394,29 @@ function Issue($action,$value) {
     return 'unconfirmed'
 }
 
+# Exiting never toggles billing. Re-read the clock in the client even if a
+# previous, separately authorized pause returned a successful receipt.
+function ExitClient {
+    $result = $worker::Run($exe,[int[]]@($clients.Keys),'exit','')
+    if ($result -ne 'close_sent') {return $result}
+    $absent = 0
+    do {
+        Start-Sleep -Milliseconds 350
+        $remaining = Clients
+        if (!$remaining.Count) {
+            if (++$absent -ge 2) {return 'booster_exited'}
+        } else {
+            $absent = 0
+            foreach ($id in $remaining.Keys) {
+                if ($remaining[$id] -ne $clients[$id]) {return 'unconfirmed'}
+            }
+        }
+    } while ($timer.ElapsedMilliseconds -lt 12000)
+    return 'paused_exit_unconfirmed'
+}
+
 function Run {
-    if ($mode -notin 'open','start','pause','status' -or ($mode -eq 'start' -and !$app)) {return 'declined'}
+    if ($mode -notin 'open','start','pause','exit','status' -or ($mode -eq 'start' -and !$app)) {return 'declined'}
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $exe = $env:AMADEUS_BOOST_EXE
     $base = [IO.Path]::GetDirectoryName($exe)
@@ -405,7 +426,7 @@ function Run {
     $profileDir = [IO.Path]::Combine($env:APPDATA,'leigod')
     $logRoots = LogRoots $base $env:APPDATA $env:LOCALAPPDATA $env:ProgramData
     if (!$clients.Count) {
-        if ($mode -in 'status','pause') {return 'client_not_running'}
+        if ($mode -in 'status','pause','exit') {return 'client_not_running'}
         if ((Clients).Count -or (Get-Process leigod_launcher -ErrorAction SilentlyContinue)) {return 'client_starting'}
         $result = Issue 'open' 'home'
         if ($result -ne 'client_running' -or !$app) {return $result}
@@ -426,9 +447,14 @@ function Run {
         if (!$app) {return 'no_session_evidence'}
         return $worker::ConfirmTimer($exe,[int[]]@($clients.Keys),[string[]]@($games.Values))
     }
-    if ($mode -eq 'pause') {
-        if ($before.state -ne 'accelerated') {return 'target_not_confirmed'}
-        return Issue 'pause' $before.title
+    if ($mode -in 'pause','exit') {
+        if ($before.state -in 'other_game','needs_attention') {return $before.state}
+        if ($before.state -eq 'accelerated') {
+            if ($mode -eq 'exit') {return 'pause_required'}
+            return Issue 'pause' $before.title
+        }
+        if ($mode -eq 'exit') {return ExitClient}
+        return $worker::Run($exe,[int[]]@($clients.Keys),'check_paused','')
     }
     if ($before.state -notin 'not_accelerated','unknown') {return $before.state}
     if ($games.Count -ne 1) {return 'ambiguous_game'}

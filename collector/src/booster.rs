@@ -32,6 +32,10 @@ const RESULTS: &[&str] = &[
     "window_unavailable",
     "no_session_evidence",
     "status_unavailable",
+    "booster_exited",
+    "paused_exit_unconfirmed",
+    "already_paused",
+    "pause_required",
 ];
 
 fn mode(action: &str, app_id: u32) -> Option<&'static str> {
@@ -39,6 +43,7 @@ fn mode(action: &str, app_id: u32) -> Option<&'static str> {
         "boost_open" => Some("open"),
         "boost_status" => Some("status"),
         "boost_pause" => Some("pause"),
+        "boost_exit" => Some("exit"),
         "boost_start" if app_id > 0 => Some("start"),
         _ => None,
     }
@@ -62,6 +67,10 @@ fn report(mode: &str, code: &str) -> (String, String) {
         "other_game" => "当前正在加速其他游戏",
         "not_accelerated" => "未在加速，计时状态需单独核实",
         "paused" if mode == "pause" => "雷神界面已恢复开启时长，日志确认停止加速",
+        "already_paused" if mode == "pause" => "雷神时长已经暂停",
+        "pause_required" => "未确认时长暂停，保留雷神客户端",
+        "booster_exited" if mode == "exit" => "已确认时长暂停且雷神已退出",
+        "paused_exit_unconfirmed" if mode == "exit" => "已确认时长暂停，雷神退出未确认",
         "game_running" => "仍有游戏正在运行",
         "detail_requested" if mode == "open" => "雷神已接收打开游戏详情的请求",
         "ambiguous_game" => "雷神目录有多个匹配项，未能确定当前地区的游戏",
@@ -381,6 +390,7 @@ mod tests {
     #[test]
     fn one_shot_excludes_reads_stale_requests_and_non_booster_actions() {
         assert_eq!(one_shot("boost_start", 578080, 100, 18099), Some("start"));
+        assert_eq!(one_shot("boost_exit", 0, 100, 101), Some("exit"));
         for (action, app, now) in [
             ("boost_start", 0, 101),
             ("launch", 578080, 101),
@@ -399,6 +409,11 @@ mod tests {
         assert_eq!(mode("boost_open", 0), Some("open"));
         assert_eq!(mode("boost_status", 0), Some("status"));
         assert_eq!(mode("boost_pause", 0), Some("pause"));
+        assert_eq!(mode("boost_exit", 578080), Some("exit"));
+        for code in ["booster_exited", "paused_exit_unconfirmed"] {
+            assert_eq!(report("exit", code).0, code);
+            assert_eq!(report("pause", code).0, "unconfirmed");
+        }
         assert_eq!(mode("boost_start;exit", 578080), None);
     }
     #[test]
@@ -416,7 +431,7 @@ mod tests {
         }
         for code in RESULTS {
             assert!(
-                ["start", "pause", "open"]
+                ["start", "pause", "open", "exit"]
                     .iter()
                     .any(|m| report(m, code).0 == *code)
             );
@@ -440,7 +455,7 @@ mod tests {
             "no_session_evidence"
         );
         assert_eq!(helper_report("status", 0x4c5a_0078).0, "capture_failed");
-        for mode in ["open", "start", "pause"] {
+        for mode in ["open", "start", "pause", "exit"] {
             assert_eq!(helper_report(mode, sample).0, "unconfirmed");
         }
         for value in [

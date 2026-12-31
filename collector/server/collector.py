@@ -208,9 +208,10 @@ def power_push(db, policy, row, nonce, now):
     return result
 
 
-ACTIONS = ("shutdown", "library", "launch", "close", "update", "boost_open",
-           "boost_start", "boost_pause", "boost_status")
-RESERVED = ("queued", "delivered", "busy", "unbound", "unavailable", "unknown", "expired", "rejected")
+ACTIONS = ("shutdown", "library", "steam_status", "launch", "close", "update", "boost_open",
+           "boost_start", "boost_pause", "boost_exit", "boost_status")
+RESERVED = ("queued", "delivered", "busy", "unbound", "unavailable", "unknown", "expired", "rejected",
+            "upgrade_required")
 
 
 def control_request(db, row, body, now):
@@ -220,7 +221,7 @@ def control_request(db, row, body, now):
     uid, action, app = body["id"], body["action"], body["appId"]
     if (action not in ACTIONS or type(app) is not int or not 0 <= app < 10_000_000
             or (action in ("launch", "close", "update", "boost_start") and not app)
-            or (action in ("shutdown", "library") and app)):
+            or (action in ("shutdown", "library", "steam_status") and app)):
         raise Failure()
     if not row or row["code"] is not None:
         return {"status": "unbound"}
@@ -244,6 +245,8 @@ def control_request(db, row, body, now):
     if not db.execute("SELECT 1 FROM control_ready WHERE device=? AND last_seen BETWEEN ? AND ?",
                       (device, now-15, now)).fetchone():
         return {"status": "unavailable"}
+    if not supports_action(db, device, action):
+        return {"status": "upgrade_required"}
     if control_busy(db, device, now) or db.execute(
             "SELECT 1 FROM shutdown_jobs WHERE device=? AND expires>?", (device, now-75)).fetchone():
         return {"status": "busy"}
@@ -251,6 +254,13 @@ def control_request(db, row, body, now):
     db.execute("INSERT INTO control_ids VALUES(?,?)", (uid, now+86400))
     db.execute("INSERT INTO control_jobs VALUES(?,?,?,?,?,'queued','')", (uid, device, action, app, now+15))
     return {"status": "queued"}
+
+
+def supports_action(db, device, action):
+    if action not in ("boost_exit", "steam_status"):
+        return True
+    row = db.execute("SELECT version FROM collector_versions WHERE device=?", (device,)).fetchone()
+    return bool(row and tuple(map(int, row[0].split("."))) >= (0, 5, 0))
 
 
 def control_busy(db, device, now):
@@ -270,6 +280,9 @@ def control_push(db, device, nonce, now, result):
     job = db.execute("SELECT * FROM control_jobs WHERE device=? AND state='queued' AND expires>?",
                      (device, now)).fetchone()
     if job and "shutdown" not in result:
+        if not supports_action(db, device, job["action"]):
+            db.execute("UPDATE control_jobs SET state='upgrade_required' WHERE id=?", (job["id"],))
+            return result
         db.execute("UPDATE control_jobs SET state='delivered' WHERE id=?", (job["id"],))
         result["control"] = dict(id=job["id"], nonce=nonce, expires=job["expires"],
                                  action=job["action"], appId=job["app"])
