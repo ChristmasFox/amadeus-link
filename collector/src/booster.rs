@@ -44,8 +44,7 @@ fn mode(action: &str, app_id: u32) -> Option<&'static str> {
     }
 }
 
-fn report(mode: &str, out: &[u8]) -> (String, String) {
-    let code = std::str::from_utf8(out).unwrap_or_default().trim();
+fn report(mode: &str, code: &str) -> (String, String) {
     let detail = match code {
         "capture_failed" => "无法读取雷神窗口画面",
         "timer_missing" => "未找到详情页的红色加速计时器",
@@ -85,6 +84,65 @@ fn report(mode: &str, out: &[u8]) -> (String, String) {
         }
     };
     (code.into(), detail.into())
+}
+
+fn result(code: u32) -> Option<&'static str> {
+    RESULTS.get(code.checked_sub(100)? as usize).copied()
+}
+
+// Mirror LogCode in control.ps1. No helper output is interpolated into the receipt.
+fn log_detail(byte: u8) -> Option<String> {
+    if byte == 0 {
+        return Some("未找到文件".into());
+    }
+    let area = match (byte >> 4) & 7 {
+        1 => "安装资源 llogs",
+        2 => "安装资源",
+        3 => "安装目录",
+        4 => "漫游数据",
+        5 => "本地数据",
+        6 => "公共数据",
+        7 => "虚拟存储",
+        _ => return None,
+    };
+    let reason = match byte & 15 {
+        1 => "文件命名不匹配",
+        2 => "已跳过重定向或非本地位置",
+        3 => "无法读取",
+        4 => "空文件",
+        5 => "未找到状态事件",
+        6 => "进程不匹配",
+        7 => "记录早于进程启动",
+        8 => "记录格式异常",
+        9 => "记录时间超前",
+        10 => "样本超过 12 秒",
+        11 => "状态待确认",
+        12 => "加速记录有效",
+        13 => "停止记录有效",
+        14 => "其他游戏",
+        _ => return None,
+    };
+    let order = if byte & 128 != 0 {
+        " · 年份在后"
+    } else {
+        ""
+    };
+    Some(format!("{area}{order} · {reason}"))
+}
+
+pub(super) fn helper_report(mode: &str, raw: u32) -> (String, String) {
+    if mode == "status"
+        && let [code, main, socket, 0x4c] = raw.to_le_bytes()
+        && let Some(state) = result(code.into())
+        && let (Some(main), Some(socket)) = (log_detail(main), log_detail(socket))
+    {
+        let (status, detail) = report(mode, state);
+        return (
+            status,
+            format!("{detail}\n主日志 {main}\n线路日志 {socket}"),
+        );
+    }
+    report(mode, result(raw).unwrap_or_default())
 }
 
 #[cfg(windows)]
@@ -158,7 +216,7 @@ fn installed_exe() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(windows)]
-fn invoke(mode: &str, app_id: u32, exe: &std::path::Path) -> Option<Vec<u8>> {
+fn invoke(mode: &str, app_id: u32, exe: &std::path::Path) -> Option<u32> {
     use std::{
         io::Write,
         os::windows::process::CommandExt,
@@ -203,10 +261,7 @@ fn invoke(mode: &str, app_id: u32, exe: &std::path::Path) -> Option<Vec<u8>> {
     let deadline = Instant::now() + Duration::from_secs(32);
     while Instant::now() < deadline {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                let index = usize::try_from(status.code()?.checked_sub(100)?).ok()?;
-                return Some(RESULTS.get(index)?.as_bytes().to_vec());
-            }
+            Ok(Some(status)) => return status.code()?.try_into().ok(),
             Ok(None) => thread::sleep(Duration::from_millis(100)),
             Err(_) => break,
         }
@@ -217,7 +272,7 @@ fn invoke(mode: &str, app_id: u32, exe: &std::path::Path) -> Option<Vec<u8>> {
 }
 
 #[cfg(windows)]
-fn consent(action: &str, app: u32) -> Option<Vec<u8>> {
+fn consent(action: &str, app: u32) -> Option<u32> {
     use std::{
         os::windows::ffi::OsStrExt,
         os::windows::io::{FromRawHandle, OwnedHandle},
@@ -255,7 +310,13 @@ fn consent(action: &str, app: u32) -> Option<Vec<u8>> {
     };
     unsafe {
         if ShellExecuteExW(&mut info) == 0 {
-            return (GetLastError() == ERROR_CANCELLED).then(|| b"declined".to_vec());
+            if GetLastError() != ERROR_CANCELLED {
+                return None;
+            }
+            return RESULTS
+                .iter()
+                .position(|&s| s == "declined")
+                .map(|i| 100 + i as u32);
         }
         if info.hProcess.is_null() {
             return None;
@@ -267,9 +328,7 @@ fn consent(action: &str, app: u32) -> Option<Vec<u8>> {
         {
             return None;
         }
-        RESULTS
-            .get(code.checked_sub(100)? as usize)
-            .map(|s| s.as_bytes().to_vec())
+        Some(code)
     }
 }
 
@@ -292,11 +351,8 @@ pub fn once(action: &str, app: &str, stamp: &str) -> Option<i32> {
     if unsafe { IsUserAnAdmin() } == 0 || (app > 0 && !crate::games::installed(app)) {
         return None;
     }
-    let result = invoke(mode, app, &installed_exe()?)?;
-    RESULTS
-        .iter()
-        .position(|s| s.as_bytes() == result)
-        .map(|i| 100 + i as i32)
+    let code = invoke(mode, app, &installed_exe()?)?;
+    result(code).map(|_| code as i32)
 }
 
 #[cfg(windows)]
@@ -305,10 +361,10 @@ pub fn execute(action: &str, app_id: u32) -> (String, String) {
         return ("declined".into(), String::new());
     };
     if app_id > 0 && !crate::games::installed(app_id) {
-        return report(mode, b"not_installed");
+        return report(mode, "not_installed");
     }
     let Some(exe) = installed_exe() else {
-        return report(mode, b"unsupported");
+        return report(mode, "unsupported");
     };
     let response =
         if mode == "status" || unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } != 0 {
@@ -316,7 +372,7 @@ pub fn execute(action: &str, app_id: u32) -> (String, String) {
         } else {
             consent(action, app_id)
         };
-    report(mode, &response.unwrap_or_default())
+    helper_report(mode, response.unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -356,16 +412,46 @@ mod tests {
             "sent",
             "",
         ] {
-            assert_eq!(report("start", value.as_bytes()).0, "unconfirmed");
+            assert_eq!(report("start", value).0, "unconfirmed");
         }
         for code in RESULTS {
             assert!(
                 ["start", "pause", "open"]
                     .iter()
-                    .any(|m| report(m, code.as_bytes()).0 == *code)
+                    .any(|m| report(m, code).0 == *code)
             );
         }
-        assert_eq!(report("pause", b"paused").0, "paused");
-        assert_eq!(report("open", b"detail_requested").0, "detail_requested");
+        assert_eq!(report("pause", "paused").0, "paused");
+        assert_eq!(report("open", "detail_requested").0, "detail_requested");
+    }
+
+    #[test]
+    fn only_status_can_add_closed_set_log_diagnostics() {
+        let sample = 0x4c9c_9c67;
+        let (state, detail) = helper_report("status", sample);
+        assert_eq!(state, "accelerated");
+        assert!(detail.ends_with(concat!(
+            "\n主日志 安装资源 llogs · 年份在后 · 加速记录有效",
+            "\n线路日志 安装资源 llogs · 年份在后 · 加速记录有效"
+        )));
+        assert_eq!(helper_report("start", 103), report("start", "accelerated"));
+        assert_eq!(
+            helper_report("status", 0x4c5a_007e).0,
+            "no_session_evidence"
+        );
+        assert_eq!(helper_report("status", 0x4c5a_0078).0, "capture_failed");
+        for mode in ["open", "start", "pause"] {
+            assert_eq!(helper_report(mode, sample).0, "unconfirmed");
+        }
+        for value in [
+            0,
+            u32::MAX,
+            0x4d9c_9c67,
+            0x4c00_0c67,
+            0x4c1f_9c67,
+            0x4c9c_9cff,
+        ] {
+            assert_eq!(helper_report("status", value).0, "unconfirmed");
+        }
     }
 }

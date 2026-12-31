@@ -81,27 +81,41 @@ fn rust_to_python_with_disposable_http_listeners() {
             .unwrap();
         if diagnostic.status == "ok" {
             // Exercise the real client/server protocol with a synthetic reply only.
-            let mut request =
-                json!({"op":"submit","action":"library","appId":0,"id":"c".repeat(64)});
-            assert_eq!(client.group("control", request.clone())["status"], "queued");
-            let nonce = "b".repeat(64);
-            let response = client
-                .push(&metrics, true, diagnostic, Some(&nonce))
-                .unwrap();
             let mut delivered = crate::control::Delivered::default();
-            let task = delivered.accept(&response, &nonce, 1012).unwrap();
-            let detail = "578080 PUBG | installed | 0/0";
-            assert_eq!(
-                client
-                    .call("status", task.receipt("library", detail))
-                    .unwrap(),
-                State::Bound
-            );
-            request["op"] = json!("receipt");
-            assert_eq!(
-                client.group("control", request),
-                json!({"status":"library","detail":detail})
-            );
+            for (action, id, now, (status, detail)) in [
+                (
+                    "library",
+                    "c",
+                    1012,
+                    ("library".into(), "578080 PUBG | installed | 0/0".into()),
+                ),
+                (
+                    "boost_status",
+                    "d",
+                    1018,
+                    crate::booster::helper_report("status", 0x4c9a_967e),
+                ),
+            ] {
+                let mut request =
+                    json!({"op":"submit","action":action,"appId":0,"id":id.repeat(64)});
+                assert_eq!(client.group("control", request.clone())["status"], "queued");
+                let nonce = format!("{now:064x}");
+                let response = client
+                    .push(&metrics, true, diagnostic, Some(&nonce))
+                    .unwrap();
+                let task = delivered.accept(&response, &nonce, now).unwrap();
+                assert_eq!(
+                    client
+                        .call("status", task.receipt(&status, &detail))
+                        .unwrap(),
+                    State::Bound
+                );
+                request["op"] = json!("receipt");
+                assert_eq!(
+                    client.group("control", request),
+                    json!({"status":status,"detail":detail})
+                );
+            }
             assert!(
                 client
                     .push(&metrics, true, diagnostic, Some(&nonce))

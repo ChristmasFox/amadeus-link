@@ -7,6 +7,7 @@ $mode = $env:AMADEUS_BOOST_MODE
 $app = [uint32]$env:AMADEUS_BOOST_APP
 $session = (Get-Process -Id $PID).SessionId
 $locks = [Collections.Generic.List[IO.FileStream]]::new()
+$diagnostics = @{}
 
 function Verified($file, $hash) {
     $locks.Add([IO.File]::Open($file,'Open','Read','Read'))
@@ -57,20 +58,45 @@ function Catalog($folder, $target, $region) {
     return $games
 }
 
-function ParseEvents($lines, $born, $games, $target) {
+# File dates are for rotation only. Session checks always use the record time.
+function RecordTime($text) {
+    $text = $text.Replace('/','-') -replace ',(?=\s)',''
+    $date = 'yyyy-M-d'
+    if ($text -match '^(\d{1,2})-(\d{1,2})-\d{4} ') {
+        $dayFirst = [int]$Matches[1] -gt 12 -or
+            ([int]$Matches[2] -le 12 -and [cultureinfo]::CurrentCulture.DateTimeFormat.ShortDatePattern -cmatch '^d')
+        $date = if ($dayFirst) {'d-M-yyyy'} else {'M-d-yyyy'}
+    }
+    $value = [datetime]::MinValue
+    $formats = [string[]]@("$date H:mm:ss.fff","$date h:mm:ss.fff tt","$date h:mm:ss tt.fff")
+    $culture = [cultureinfo]::InvariantCulture
+    if ([datetime]::TryParseExact($text,$formats,$culture,'AllowWhiteSpaces',[ref]$value)) {
+        return $value.ToString('yyyy-MM-dd HH:mm:ss.fff',$culture)
+    }
+}
+
+function SessionTime($key,$text,$born,$upper,$probe) {
+    if (!$born.ContainsKey($key)) {$probe.reason='pid'; return}
+    $stamp = RecordTime $text
+    if (!$stamp) {$probe.reason='invalid'; return}
+    if ($stamp -lt $born[$key]) {$probe.reason='before'; return}
+    if ($stamp -gt $upper) {$probe.reason='future'; return}
+    return $stamp
+}
+
+function ParseEvents($lines, $born, $games, $target, $probe=@{}, [datetime]$now=[datetime]::Now) {
     $state = 'unknown'
     $title = $stamp = ''
+    $upper = $now.ToString('yyyy-MM-dd HH:mm:ss.fff',[cultureinfo]::InvariantCulture)
     foreach ($line in $lines) {
-        if ($line -notmatch '^\[(\d+)\]\[([\d :-]+\.\d+)\] \[\w+\] +(.+)$') {continue}
-        $key = $Matches[1]
-        $time = $Matches[2]
-        $event = $Matches[3]
-        if (!$born.ContainsKey($key) -or $time -lt $born[$key] -or $time -lt $stamp) {continue}
-        if ($event -match '^ipc handle (stop|start)-acc with ') {$stamp=$time; $state='needs_attention'; continue}
-        if ($event -notmatch '^notify \[accelerating-status-change\] (.+)$') {continue}
+        if ($line -notmatch '^\[(\d+)\]\[([^\]]{1,48})\] \[\w+\] +(?:ipc handle (?:stop|start)-acc with .*|notify \[accelerating-status-change\] (.+))$') {continue}
+        $payload = $Matches[3]
+        $time = SessionTime $Matches[1] $Matches[2] $born $upper $probe
+        if (!$time -or $time -lt $stamp) {continue}
         $stamp = $time
         $state = 'needs_attention'
-        try {$item = $Matches[1] | ConvertFrom-Json} catch {continue}
+        if (!$payload) {continue}
+        try {$item = $payload | ConvertFrom-Json} catch {continue}
         if ($item.status -ceq 'normal') {$state='not_accelerated'; continue}
         $id = [string]$item.id
         $name = $item.option.game_name
@@ -86,35 +112,34 @@ function ParseEvents($lines, $born, $games, $target) {
 }
 
 # Protocol records only. Never export a log line or infer success from a clock button.
-function RouteEvidence($lines, $born, $games, $target, [datetime]$now) {
+function RouteEvidence($lines, $born, $games, $target, [datetime]$now, $probe=@{}) {
     $culture = [Globalization.CultureInfo]::InvariantCulture
     $format = "yyyy-MM-dd HH:mm:ss.fff"
     $cutoff = $now.AddSeconds(-12).ToString($format,$culture)
     $upper = $now.ToString($format,$culture)
     for ($i=$lines.Length-1; $i -ge 0; $i--) {
-        if ($lines[$i] -notmatch '^\[(\d+)\]\[([\d :-]+\.\d+)\] \[\w+\] +\[socket\]: receive (.+)$') {continue}
-        $key = $Matches[1]
-        $stamp = $Matches[2]
+        if ($lines[$i] -notmatch '^\[(\d+)\]\[([^\]]{1,48})\] \[\w+\] +\[socket\]: receive (.+)$') {continue}
         $payload = $Matches[3]
         if ($payload -ceq "heartbeat") {continue}
-        if (!$born.ContainsKey($key) -or $stamp -lt $born[$key]) {continue}
-        if ($stamp -gt $upper) {return}
-        try {
-            [void][datetime]::ParseExact($stamp,$format,$culture)
-            $record = $payload | ConvertFrom-Json -ErrorAction Stop
-        } catch {return}
+        $stamp = SessionTime $Matches[1] $Matches[2] $born $upper $probe
+        if (!$stamp) {
+            if ($probe.reason -in 'future','invalid') {return}
+            continue
+        }
+        try {$record = $payload | ConvertFrom-Json -ErrorAction Stop}
+        catch {$probe.reason='invalid'; return}
         if ($record.method -notin 100006,100007,100008) {continue}
         $pending = @{state='needs_attention'; stamp=$stamp}
         if ($record.code -ne 200 -or $record.method -eq 100006) {
             if ($stamp -ge $cutoff) {return $pending}
-            return
+            $probe.reason='expired'; return
         }
         if ($record.method -eq 100007) {
             $id = [string]$record.data.game_id
             if ($id -ne '-1' -and ($id -notmatch '^[1-9][0-9]*$' -or ($target -and !$games.ContainsKey($id)))) {return $pending}
             return @{state='not_accelerated'; stamp=$stamp}
         }
-        if ($stamp -lt $cutoff) {return}
+        if ($stamp -lt $cutoff) {$probe.reason='expired'; return}
         # Notification 7 is a live route sample, 1 is the acceleration result.
         if ($record.notify -eq 7) {
             if ([string]$record.data.delay -notmatch '^[0-9]+$' -and
@@ -125,7 +150,7 @@ function RouteEvidence($lines, $born, $games, $target, [datetime]$now) {
                 $record.data.acc_result -ne 0 -or $record.data.accinfo_code -ne 0) {return $pending}
         } else {continue}
         $id = [string]$record.data.game_id
-        if ($id -notmatch '^[1-9][0-9]{0,9}$') {return}
+        if ($id -notmatch '^[1-9][0-9]{0,9}$') {$probe.reason='invalid'; return}
         if ($target -and !$games.ContainsKey($id)) {return @{state='other_game'; stamp=$stamp}}
         return @{state='accelerated'; stamp=$stamp}
     }
@@ -145,40 +170,141 @@ function ClientRegion($folder) {
     } catch {return}
 }
 
-# The file name may still refer to the day the client started.
-function LogFiles($kind) {
-    foreach ($dir in $logDirs) {
-        if (![IO.Directory]::Exists($dir)) {continue}
-        [IO.DirectoryInfo]::new($dir).GetFiles("$kind-*.log") |
-            Where-Object Name -Match '^(log|main|socket)-\d{4}-\d{1,2}-\d{1,2}\.log$' |
-            Sort-Object LastWriteTimeUtc | Select-Object -Last 2
+# Search only the verified installation and LeiGod-specific data roots.
+function LogRoots($base,$roaming,$local,$common) {
+    $roots = [ordered]@{}
+    $roots[[IO.Path]::Combine($base,'resources')] = 'resources'
+    $roots[$base] = 'install'
+    $locations = [ordered]@{roaming=$roaming; local=$local; common=$common}
+    foreach ($scope in $locations.Keys) {
+        $parent = $locations[$scope]
+        if (!$parent) {continue}
+        foreach ($name in 'leigod','LeiGod_Acc') {$roots[[IO.Path]::Combine($parent,$name)]=$scope}
     }
+    if ($local -and $base -match '^[A-Za-z]:\\.+') {
+        $mirror = [IO.Path]::Combine($local,'VirtualStore',$base.Substring(3))
+        $roots[$mirror] = $roots[[IO.Path]::Combine($mirror,'resources')] = 'virtual'
+    }
+    return $roots
+}
+
+function PlainFolder($path) {
+    if ([IO.Path]::DirectorySeparatorChar -eq '\' -and $path -notmatch '^[A-Za-z]:\\') {return $false}
+    $dir = [IO.DirectoryInfo]::new($path)
+    if (!$dir.Parent -or [IO.DriveInfo]::new($dir.Root.FullName).DriveType -ne 'Fixed') {return $false}
+    $chain = [Collections.Generic.Stack[string]]::new()
+    for ($d=$dir; $d.Parent; $d=$d.Parent) {$chain.Push($d.FullName)}
+    foreach ($part in $chain) {
+        $attr = [IO.File]::GetAttributes($part)
+        if ($attr -band [IO.FileAttributes]::ReparsePoint) {return $false}
+    }
+    return $true
+}
+
+function LogFolders($probe) {
+    foreach ($root in $logRoots.Keys) {
+        $area = $logRoots[$root]
+        try {
+            if (!(PlainFolder $root)) {$probe.area=$area; $probe.reason='blocked'; continue}
+            $dir = [IO.DirectoryInfo]::new($root)
+            @{dir=$dir; area=$area}
+            # One level, no recursive walk through Electron caches or other apps.
+            foreach ($sub in ($dir.EnumerateDirectories('*log*') | Select-Object -First 16)) {
+                $site = if ($area -eq 'resources' -and $sub.Name -eq 'llogs') {'default'} else {$area}
+                if ($sub.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                    $probe.area=$site; $probe.reason='blocked'; continue
+                }
+                @{dir=$sub; area=$site}
+            }
+        } catch [IO.DirectoryNotFoundException] {} catch [IO.FileNotFoundException] {}
+        catch {$probe.area=$area; $probe.reason='unreadable'}
+    }
+}
+
+# A file may still be named for the day the client started. Locale can put
+# the year at either end. Neither filename nor mtime proves acceleration.
+function LogFiles($kind,$probe=@{}) {
+    $files = foreach ($folder in LogFolders $probe) {
+        try {
+            $matchesInDir = foreach ($file in ($folder.dir.EnumerateFiles("$kind-*") | Select-Object -First 1024)) {
+                if ($file.Name -notmatch "^$kind-(?:[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}|[0-9]{1,2}-[0-9]{1,2}-[0-9]{4})\.(?:log|txt)\z") {
+                    $probe.area=$folder.area; $probe.reason='filename'; continue
+                }
+                if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                    $probe.area=$folder.area; $probe.reason='blocked'; continue
+                }
+                @{file=$file; area=$folder.area; modified=$file.LastWriteTimeUtc}
+            }
+            $matchesInDir | Sort-Object modified -Descending | Select-Object -First 2
+        } catch {$probe.area=$folder.area; $probe.reason='unreadable'}
+    }
+    $files | Sort-Object modified -Descending | Select-Object -First 8
 }
 
 function Mark {
     $cursor = @{}
     foreach ($kind in 'main','socket','log') {
-        foreach ($file in LogFiles $kind) {$cursor[$file.FullName] = $file.Length}
+        foreach ($item in LogFiles $kind) {$cursor[$item.file.FullName] = $item.file.Length}
     }
     $cursor.since = [datetime]::Now
     return $cursor
 }
 
-function LogTail($kind,$mark) {
+function LogTail($file,$mark,$limit) {
+    $stream = [IO.File]::Open($file.FullName,'Open','Read','ReadWrite,Delete')
+    try {
+        $offset = if ($mark) {[long]$mark[$file.FullName]} else {0L}
+        $size = $stream.Length
+        if ($offset -gt $size) {$offset = 0L}
+        $stream.Position = [Math]::Max($offset,$size-$limit)
+        $bytes = [IO.BinaryReader]::new($stream).ReadBytes([int]($size-$stream.Position))
+        $text = [Text.Encoding]::UTF8.GetString($bytes)
+        if ($mark) {$text = $text.Substring(0,$text.LastIndexOf([char]10)+1)}
+        $text -split '\r?\n'
+    } finally {$stream.Dispose()}
+}
+
+# One byte per source. Only these categories can reach a status receipt.
+function LogCode($probe) {
+    $areas = 'none','default','resources','install','roaming','local','common','virtual'
+    $reasons = 'missing','filename','blocked','unreadable','empty','no_event','pid','before',
+               'invalid','future','expired','needs_attention','accelerated','not_accelerated','other_game'
+    $area = [Array]::IndexOf($areas,$probe.area)
+    $reason = [Array]::IndexOf($reasons,$probe.reason)
+    if ($area -lt 0 -or $reason -lt 0) {throw 'diagnostic'}
+    return ($area -shl 4) -bor $reason -bor ([int][bool]$probe.yearLast -shl 7)
+}
+
+function Newer($result,$best) {
+    return $result.stamp -and (!$best -or $result.stamp -gt $best.stamp -or
+        ($result.stamp -eq $best.stamp -and $result.state -eq 'not_accelerated'))
+}
+
+function Evidence($kind,$mark,$born) {
+    $probe = @{area='none'; reason='missing'}
+    $best = $null
     $limit = if ($kind -eq 'main') {2000000} else {65536}
-    foreach ($file in (LogFiles $kind | Sort-Object LastWriteTimeUtc)) {
+    foreach ($item in LogFiles $kind $probe) {
+        $check = @{area=$item.area; yearLast=$item.file.Name -match '-[0-9]{4}\.'; reason='no_event'}
         try {
-            $stream = [IO.File]::Open($file.FullName,'Open','Read','ReadWrite,Delete')
-            $offset = if ($mark) {[long]$mark[$file.FullName]} else {0L}
-            if ($offset -gt $stream.Length) {$offset = 0L}
-            $stream.Position = [Math]::Max($offset,$stream.Length-$limit)
-            $reader = [IO.StreamReader]::new($stream,[Text.Encoding]::UTF8)
-            $text = $reader.ReadToEnd()
-            if ($mark) {$text = $text.Substring(0,$text.LastIndexOf([char]10)+1)}
-            $text -split '\r?\n'
+            $lines = @(LogTail $item.file $mark $limit)
+            if (!$item.file.Length) {$check.reason='empty'}
         } catch [IO.FileNotFoundException] {continue}
-        finally {if ($stream) {$stream.Dispose()}}
+        catch {
+            if ($mode -ne 'status') {throw}
+            $check.reason='unreadable'
+            $lines=@()
+        }
+        if ($kind -eq 'main') {$result = ParseEvents $lines $born $games $app $check}
+        else {$result = RouteEvidence $lines $born $games $app ([datetime]::Now) $check}
+        if (Newer $result $best) {
+            $best = $result
+            $check.reason = $result.state
+            $probe = $check
+        } elseif (!$best -and !$probe.ContainsKey('yearLast')) {$probe = $check}
     }
+    if ($mode -eq 'status') {$diagnostics[$kind] = LogCode $probe}
+    return $best
 }
 
 function SessionStarts($mark) {
@@ -192,19 +318,25 @@ function SessionStarts($mark) {
 
 function Current($mark) {
     $born = SessionStarts $mark
-    $state = ParseEvents @(LogTail 'main' $mark) $born $games $app
+    $state = Evidence 'main' $mark $born
+    if (!$state) {$state=@{state='unknown'; stamp=''}}
     if ($mode -eq 'pause') {return $state}
-    $route = RouteEvidence @(LogTail 'socket' $mark) $born $games $app ([datetime]::Now)
-    if ($route -and $route.stamp -gt $state.stamp) {return $route}
+    $route = Evidence 'socket' $mark $born
+    if (Newer $route $state) {return $route}
     return $state
 }
 
 function Dispatched($path,$mark) {
     $born = SessionStarts $mark
     $jump = 'jump:path=' + [regex]::Escape($path) + '(?![a-zA-Z0-9_&/=])'
-    foreach ($line in LogTail 'log' $mark) {
-        if ($line -cmatch '^\[(\d+)\]\[([\d :-]+\.\d+)\] \[\w+\] +\[deepLink\] dispatch notify-renderer:.*open-client-page' -and
-            $born.ContainsKey($Matches[1]) -and $Matches[2] -ge $born[$Matches[1]] -and $line -cmatch $jump) {return $true}
+    foreach ($item in LogFiles 'log') {
+        try {$lines = @(LogTail $item.file $mark 65536)}
+        catch [IO.FileNotFoundException] {continue}
+        $upper = [datetime]::Now.ToString('yyyy-MM-dd HH:mm:ss.fff',[cultureinfo]::InvariantCulture)
+        foreach ($line in $lines) {
+            if ($line -cmatch '^\[(\d+)\]\[([^\]]{1,48})\] \[\w+\] +\[deepLink\] dispatch notify-renderer:.*open-client-page' -and
+                (SessionTime $Matches[1] $Matches[2] $born $upper @{}) -and $line -cmatch $jump) {return $true}
+        }
     }
     return $false
 }
@@ -271,8 +403,7 @@ function Run {
     $worker = LoadWindow
     $clients = Clients
     $profileDir = [IO.Path]::Combine($env:APPDATA,'leigod')
-    $logDirs = @([IO.Path]::Combine($base,'resources','llogs'),
-                 [IO.Path]::Combine($profileDir,'llogs'),[IO.Path]::Combine($profileDir,'logs'))
+    $logRoots = LogRoots $base $env:APPDATA $env:LOCALAPPDATA $env:ProgramData
     if (!$clients.Count) {
         if ($mode -in 'status','pause') {return 'client_not_running'}
         if ((Clients).Count -or (Get-Process leigod_launcher -ErrorAction SilentlyContinue)) {return 'client_starting'}
@@ -313,7 +444,17 @@ function Run {
     return 'accelerated'
 }
 
+function ExitCode($result) {
+    $index = [Array]::IndexOf(($env:AMADEUS_BOOST_RESULTS -split ','),$result)
+    if ($index -lt 0) {return 1}
+    $code = 100 + $index
+    if ($mode -eq 'status' -and $diagnostics.Count -eq 2) {
+        return 0x4c000000 -bor ($diagnostics.socket -shl 16) -bor ($diagnostics.main -shl 8) -bor $code
+    }
+    return $code
+}
+
 try { $out = Run }
 catch { $out = if ($mode -eq 'status') {'status_unavailable'} else {'unconfirmed'} }
 finally { foreach ($file in $locks) {$file.Dispose()} }
-exit (100 + [Array]::IndexOf(($env:AMADEUS_BOOST_RESULTS -split ','),$out))
+exit (ExitCode $out)

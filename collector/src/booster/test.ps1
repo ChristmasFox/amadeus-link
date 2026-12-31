@@ -54,15 +54,21 @@ function FakeSend($op,$value) {
     }
     [IO.File]::AppendAllText($navigation,$header+"[deepLink] dispatch notify-renderer: open-client-page jump:path=$value"+[char]10)
     if ($value -ceq 'gameDetail/7&auto_speed=1' -and $script:ackRoute) {
-        [IO.File]::AppendAllText($socket,$success.Replace('2026-10-30 10:01:00.000',$stamp)+[char]10)
+        [IO.File]::AppendAllText($socket,$success.Replace('2020-10-30 10:01:00.000',$stamp)+[char]10)
     }
     return 'sent'
 }
 
-$root = [IO.Path]::Combine([IO.Path]::GetTempPath(),[guid]::NewGuid().ToString())
+$temp = [IO.Path]::GetTempPath()
+if ($IsMacOS -and $temp.StartsWith('/var/')) {$temp = '/private'+$temp}
+$root = [IO.Path]::Combine($temp,[guid]::NewGuid().ToString())
 [void][IO.Directory]::CreateDirectory($root)
 try {
-    $base = $root
+    $base = [IO.Path]::Combine($root,'Test Apps','LeiGod_Acc')
+    $diagnostics = @{}
+    $env:APPDATA = $root
+    $env:LOCALAPPDATA = Join-Path $root 'local'
+    $env:ProgramData = Join-Path $root 'common'
     # A region-specific catalog with the same Steam app on two shards and a hidden event.
     $static = [IO.Path]::Combine($base,'resources','static')
     $metrics = [IO.Path]::Combine($root,'leigod','startup-metrics')
@@ -84,8 +90,8 @@ try {
     [IO.File]::WriteAllText($regionFile,'{"events":[{"name":"renderer.game_list_init.start","detail":{"regionCode":"1"}}]}')
     $games=Catalog $static 578080 (ClientRegion $metrics)
     if ($games.Count -ne 1 -or $games['7'] -cne 'Example') {throw 'catalog or region'}
-    $born=@{'15'='2026-10-30 10:00:00.000'}
-    $event='[15][2026-10-30 10:01:00.000] [info] notify [accelerating-status-change] '
+    $born=@{'15'='2020-10-30 10:00:00.000'}
+    $event='[15][2020-10-30 10:01:00.000] [info] notify [accelerating-status-change] '
     $running=$event+'{"id":"7","status":"running","option":{"game_id":7,"game_name":"Example"}}'
     $stop=$event+'{"status":"normal"}'
     if ((ParseEvents @($running) $born $games 578080).state -ne 'accelerated'){throw 'run'}
@@ -96,15 +102,15 @@ try {
     if ((ParseEvents @($running,($event+'invalid')) $born $games 578080).state -ne 'needs_attention'){throw 'invalid'}
     if ((ParseEvents @($running) $born @{} 0).title -ne 'Example'){throw 'active'}
     $app = 578080
-    $clients = @{'15'=[datetime]'2026-10-30 10:00:00'}
-    $dir = [IO.Path]::Combine($root,'resources','llogs')
-    $logDirs = @($dir)
+    $clients = @{'15'=[datetime]'2020-10-30 10:00:00'}
+    $dir = [IO.Path]::Combine($base,'resources','llogs')
+    $logRoots = LogRoots $base $env:APPDATA $env:LOCALAPPDATA $env:ProgramData
     [void][IO.Directory]::CreateDirectory($dir)
     $path = [IO.Path]::Combine($dir,('main-'+(Get-Date -Format 'yyyy-MM-dd')+'.log'))
     [IO.File]::WriteAllText($path,$running)
     if ((Current).state -ne 'accelerated'){throw 'log'}
-    $now = [datetime]'2026-10-30 10:01:05'
-    $prefix = '[15][2026-10-30 10:01:00.000] [info]  [socket]: receive '
+    $now = [datetime]'2020-10-30 10:01:05'
+    $prefix = '[15][2020-10-30 10:01:00.000] [info]  [socket]: receive '
     $route = $prefix+'{"method":100008,"notify":7,"code":200,"data":{"game_id":7,"line_delay":20,"timestamp":"1798718291"}}'
     $success = $prefix+'{"method":100008,"notify":1,"code":200,"data":{"game_id":7,"acc_result":0,"accinfo_code":0}}'
     $stopped = $prefix+'{"method":100007,"notify":0,"code":200,"data":{"game_id":7}}'
@@ -118,23 +124,34 @@ try {
     if (RouteEvidence @($route) $born $games 578080 $now.AddSeconds(8)) {throw 'expired'}
     if (RouteEvidence @($route) $born $games 578080 $now.AddSeconds(-6)) {throw 'future'}
     if (RouteEvidence @($route) @{} $games 578080 $now) {throw 'wrong pid'}
-    if (RouteEvidence @($route) @{'15'='2026-10-30 10:01:01.000'} $games 578080 $now) {throw 'reused pid'}
+    if (RouteEvidence @($route) @{'15'='2020-10-30 10:01:01.000'} $games 578080 $now) {throw 'reused pid'}
     if (RouteEvidence @($route,($prefix+'{')) $born $games 578080 $now) {throw 'partial'}
     if (RouteEvidence @($beat) $born $games 578080 $now) {throw 'heartbeat'}
     if ((RouteEvidence @($success.Replace('"acc_result":0','"acc_result":2')) $born $games 578080 $now).state -ne 'needs_attention') {throw 'failed'}
     if ((RouteEvidence @($success.Replace(',"accinfo_code":0','')) $born $games 578080 $now).state -ne 'needs_attention') {throw 'missing code'}
+    foreach ($localStamp in '10-30-2020 10:01:00.000','30-10-2020 10:01:00.000',
+             '10/30/2020, 10:01:00.000 AM','10/30/2020 10:01:00 AM.000') {
+        $localEvent = $running.Replace('2020-10-30 10:01:00.000',$localStamp)
+        $localRoute = $route.Replace('2020-10-30 10:01:00.000',$localStamp)
+        if ((ParseEvents @($localEvent) $born $games 578080 @{} $now).state -ne 'accelerated') {throw 'localized main event'}
+        if ((RouteEvidence @($localRoute) $born $games 578080 $now).state -ne 'accelerated') {throw 'localized route'}
+        if (RouteEvidence @($localRoute) $born $games 578080 $now.AddSeconds(8)) {throw 'localized stale route'}
+        if ((ParseEvents @($localEvent) $born $games 578080 @{} $now.AddSeconds(-6)).state -ne 'unknown') {throw 'future main event'}
+    }
+    if ((RecordTime '12/31/2026, 11:47:10.250 PM') -ne '2026-12-31 23:47:10.250') {throw 'US clock'}
+    if (RecordTime '2-29-2026 25:90:01.000') {throw 'invalid date'}
     $mode = 'status'
     $today = [datetime]::Now.ToString('yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
     $stamp = [datetime]::Now.AddSeconds(-1).ToString('yyyy-MM-dd HH:mm:ss.fff',[Globalization.CultureInfo]::InvariantCulture)
     $clients['15'] = [datetime]::Now.AddMinutes(-2)
     $socket = [IO.Path]::Combine($dir,"socket-$today.log")
-    [IO.File]::WriteAllText($socket,$route.Replace('2026-10-30 10:01:00.000',$stamp))
+    [IO.File]::WriteAllText($socket,$route.Replace('2020-10-30 10:01:00.000',$stamp))
     [IO.File]::Delete($path)
     if ((Current).state -ne 'accelerated') {throw 'missing main log'}
     $mode = 'pause'
     if ((Current).state -ne 'unknown') {throw 'pause requires title'}
     $mode = 'start'
-    [IO.File]::WriteAllText($path,$stop.Replace('2026-10-30 10:01:00.000',$stamp))
+    [IO.File]::WriteAllText($path,$stop.Replace('2020-10-30 10:01:00.000',$stamp))
     if ((Current).state -ne 'not_accelerated') {throw 'explicit stop wins'}
 
     $navigation = Join-Path $dir "log-$today.log"
@@ -150,7 +167,7 @@ try {
     [IO.File]::AppendAllText($navigation,[string][char]10)
     if (!(Dispatched 'gameDetail/7' $mark)) {throw 'fresh dispatch'}
     $rotated = Join-Path $dir 'socket-2026-2-1.log'
-    $zero = $route.Replace('2026-10-30 10:01:00.000',$stamp).Replace('"line_delay":20,"timestamp":"1798718291"','"delay":0')
+    $zero = $route.Replace('2020-10-30 10:01:00.000',$stamp).Replace('"line_delay":20,"timestamp":"1798718291"','"delay":0')
     [IO.File]::WriteAllText($rotated,$zero+[char]10)
     if ((Current $mark).state -ne 'accelerated') {throw 'rotated file or zero delay'}
     [IO.File]::Delete($rotated)
@@ -158,6 +175,77 @@ try {
     [IO.File]::Delete($path)
     [IO.File]::Delete($navigation)
 
+    # Dated US filenames can coexist with ISO records and rotated files.
+    $mode='status'
+    $env:AMADEUS_BOOST_RESULTS='client_not_running,client_starting,client_running,accelerated'
+    $usMain = Join-Path $dir 'main-12-31-2026.log'
+    $usSocket = Join-Path $dir 'socket-12-31-2026.txt'
+    $usJump = Join-Path $dir 'log-12-31-2026.log'
+    $old = '2020-10-30 10:01:00.000'
+    [IO.File]::WriteAllText($usMain,$running.Replace($old,$stamp))
+    [IO.File]::WriteAllText($usSocket,$route.Replace($old,$stamp))
+    if ((Current).state -ne 'accelerated' -or (ExitCode 'accelerated') -ne 0x4c9c9c67) {throw 'US logs and receipt'}
+    [IO.File]::WriteAllText($usSocket,$stopped.Replace($old,$stamp))
+    if ((Current).state -ne 'not_accelerated') {throw 'same-time stop wins across sources'}
+    [IO.File]::WriteAllText($usSocket,$route.Replace($old,$stamp))
+    $mode='start'
+    if ((ExitCode 'accelerated') -ne 103) {throw 'write result must stay plain'}
+    $mark = Mark
+    $mark.since = [datetime]::Now.AddSeconds(-10)
+    [IO.File]::WriteAllText($usJump,$piece+'home'+[char]10)
+    if (!(Dispatched 'home' $mark)) {throw 'US navigation'}
+    [IO.File]::Delete($usJump)
+    $mode='status'
+    $alt=[IO.Path]::Combine($env:LOCALAPPDATA,'leigod','client-logs')
+    [void][IO.Directory]::CreateDirectory($alt)
+    $other=Join-Path $alt 'socket-1-2-2027.log'
+    $recent=[datetime]::Now.ToString('yyyy-MM-dd HH:mm:ss.fff',[cultureinfo]::InvariantCulture)
+    [IO.File]::WriteAllText($other,$stopped.Replace($old,$recent))
+    [IO.File]::SetLastWriteTime($other,[datetime]::Now.AddHours(-1))
+    if ((Current).state -ne 'not_accelerated' -or $diagnostics.socket -ne 0xdd) {throw 'new stop outranks file mtime'}
+    [IO.File]::Delete($usMain)
+    [IO.File]::Delete($usSocket)
+    [IO.File]::WriteAllText($other,$route.Replace($old,$recent))
+    if ((Current).state -ne 'accelerated' -or $diagnostics.socket -ne 0xdc -or $diagnostics.main) {throw 'local route only'}
+    [IO.File]::WriteAllText($other,$route.Replace('[15]','[16]').Replace($old,$recent))
+    if ((Current).state -ne 'unknown' -or $diagnostics.socket -ne 0xd6) {throw 'non-session diagnostic'}
+    [IO.File]::WriteAllText($other,$route.Replace($old,'invalid'))
+    if ((Current).state -ne 'unknown' -or $diagnostics.socket -ne 0xd8) {throw 'invalid time diagnostic'}
+    [IO.File]::WriteAllText($other,$route.Replace($old,[datetime]::Now.AddSeconds(-25).ToString('yyyy-MM-dd HH:mm:ss.fff')))
+    if ((Current).state -ne 'unknown' -or $diagnostics.socket -ne 0xda) {throw 'expired diagnostic'}
+    [IO.File]::WriteAllText($other,$route.Replace($old,[datetime]::Now.AddHours(-1).ToString('yyyy-MM-dd HH:mm:ss.fff')))
+    if ((Current).state -ne 'unknown' -or $diagnostics.socket -ne 0xd7) {throw 'before session diagnostic'}
+    [IO.File]::Delete($other)
+    $unexpected=Join-Path $alt 'socket-private.log'
+    [IO.File]::WriteAllText($unexpected,$route.Replace($old,$recent))
+    if ((Current).state -ne 'unknown' -or $diagnostics.socket -ne 0x51) {throw 'non-date filename'}
+    [IO.File]::Delete($unexpected)
+    if ((Current).state -ne 'unknown' -or $diagnostics.main -or $diagnostics.socket) {throw 'missing logs'}
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        $virtual = [IO.Path]::Combine($env:LOCALAPPDATA,'VirtualStore',$base.Substring(3),'resources\llogs')
+        [void][IO.Directory]::CreateDirectory($virtual)
+        $vfile=Join-Path $virtual 'main-12-31-2026.log'
+        [IO.File]::WriteAllText($vfile,$running.Replace($old,$stamp))
+        $lock = [IO.File]::Open($vfile,'Open','Read','None')
+        try {
+            if ((Current).state -ne 'unknown' -or $diagnostics.main -ne 0xf3) {throw 'unreadable file'}
+        } finally {$lock.Dispose()}
+        if ((Current).state -ne 'accelerated' -or $diagnostics.main -ne 0xfc) {throw 'virtual store'}
+        [IO.File]::Delete($vfile)
+    }
+    if ($IsMacOS -or $IsLinux) {
+        $outside=Join-Path $root 'outside'
+        [void][IO.Directory]::CreateDirectory($outside)
+        [IO.File]::WriteAllText((Join-Path $outside 'main-12-31-2026.log'),$running.Replace($old,$stamp))
+        $link=Join-Path $base 'logs'
+        [void][IO.Directory]::CreateSymbolicLink($link,$outside)
+        if ((Current).state -ne 'unknown' -or $diagnostics.main -ne 0x32) {throw 'directory redirect'}
+        [IO.Directory]::Delete($link)
+        [void][IO.File]::CreateSymbolicLink($usMain,(Join-Path $outside 'main-12-31-2026.log'))
+        if ((Current).state -ne 'unknown' -or $diagnostics.main -ne 0x12) {throw 'file redirect'}
+        [IO.File]::Delete($usMain)
+    }
+    $mode='start'
     function LoadWindow {return [TestClient]}
     function Verified {return $true}
     function Clients {if ($script:online) {return $client.Clone()}; return @{}}
@@ -169,7 +257,6 @@ try {
     }
     $client = $clients
     $env:AMADEUS_BOOST_EXE = Join-Path $base 'leigod.exe'
-    $env:APPDATA = $root
     $script:calls = @()
     $script:online = $false
     $script:ackRoute = $true
@@ -195,6 +282,6 @@ try {
     if ((Run) -ne 'ambiguous_game' -or $calls.Count) {throw 'guessed region'}
     $mode = 'pause'
     if ((Run) -ne 'target_not_confirmed' -or $calls.Count) {throw 'blind pause'}
-    [IO.File]::WriteAllText($path,$running.Replace('2026-10-30 10:01:00.000',$stamp)+[char]10)
+    [IO.File]::WriteAllText($path,$running.Replace('2020-10-30 10:01:00.000',$stamp)+[char]10)
     if ((Run) -ne 'paused' -or ($calls -join ',') -cne 'pause/Example') {throw 'verified pause'}
 } finally {[IO.Directory]::Delete($root,$true)}
