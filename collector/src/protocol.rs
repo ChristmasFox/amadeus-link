@@ -65,13 +65,14 @@ pub trait Transport {
         });
         if let Some(value) = nonce {
             payload["shutdownNonce"] = json!(value);
+            payload["controlNonce"] = json!(value);
         }
         let bytes = self.post("push", &serde_json::to_vec(&payload)?)?;
         if decode(&bytes)? != State::Bound {
             return Err(Error::other("unbound"));
         }
         let reply: Value = serde_json::from_slice(&bytes)?;
-        Ok(reply["shutdown"].clone())
+        Ok(reply)
     }
 }
 

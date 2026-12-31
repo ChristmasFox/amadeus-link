@@ -1,7 +1,7 @@
 // One hybrid Windows shutdown, never an arbitrary executable or argument.
 use serde_json::Value;
 
-fn hex64(s: &str) -> bool {
+pub(crate) fn hex64(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
@@ -69,7 +69,7 @@ fn matches_adapter(expected: &str) -> bool {
 const SHUTDOWN_ARGS: [&str; 4] = ["/s", "/hybrid", "/t", "0"];
 
 #[cfg(windows)]
-pub fn request(adapter: &str) -> bool {
+pub fn request(adapter: Option<&str>) -> bool {
     use std::{
         os::windows::process::CommandExt,
         path::PathBuf,
@@ -78,7 +78,7 @@ pub fn request(adapter: &str) -> bool {
     use windows_sys::Win32::System::{
         SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW,
     };
-    if !matches_adapter(adapter) {
+    if adapter.is_some_and(|value| !matches_adapter(value)) {
         return false;
     }
     let mut buf = [0u16; 512];

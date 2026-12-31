@@ -2,8 +2,14 @@
 
 #[cfg(windows)]
 mod app;
+#[cfg(any(windows, test))]
+mod booster;
 #[cfg(test)]
 mod contract;
+#[cfg(any(windows, test))]
+mod control;
+#[cfg(any(windows, test))]
+mod games;
 #[cfg(any(windows, test))]
 mod health;
 #[cfg(any(windows, test))]

@@ -75,7 +75,41 @@ fn rust_to_python_with_disposable_http_listeners() {
         if diagnostic.status != "ok" {
             metrics.remove("present_fps");
         }
-        client.push(&metrics, true, diagnostic, None).unwrap();
+        let nonce = "a".repeat(64);
+        client
+            .push(&metrics, true, diagnostic, Some(&nonce))
+            .unwrap();
+        if diagnostic.status == "ok" {
+            // Exercise the real client/server protocol with a synthetic reply only.
+            let mut request =
+                json!({"op":"submit","action":"library","appId":0,"id":"c".repeat(64)});
+            assert_eq!(client.group("control", request.clone())["status"], "queued");
+            let nonce = "b".repeat(64);
+            let response = client
+                .push(&metrics, true, diagnostic, Some(&nonce))
+                .unwrap();
+            let mut delivered = crate::control::Delivered::default();
+            let task = delivered.accept(&response, &nonce, 1012).unwrap();
+            let detail = "578080 PUBG | installed | 0/0";
+            assert_eq!(
+                client
+                    .call("status", task.receipt("library", detail))
+                    .unwrap(),
+                State::Bound
+            );
+            request["op"] = json!("receipt");
+            assert_eq!(
+                client.group("control", request),
+                json!({"status":"library","detail":detail})
+            );
+            assert!(
+                client
+                    .push(&metrics, true, diagnostic, Some(&nonce))
+                    .unwrap()
+                    .get("control")
+                    .is_none()
+            );
+        }
         let sample = client.group("query", json!({}));
         assert_eq!(sample["collectorVersion"], env!("AMADEUS_VERSION"));
         assert_eq!(sample["fpsDiagnostic"], diagnostic.json());

@@ -105,7 +105,7 @@ impl Dialog for Pairing {
     fn confirm(&self, challenge: &str) -> bool {
         message(
             &format!(
-                "确认码　{challenge}\n\n请核对 Kurisu 对你本人绑定请求的回复。若请求来自别人、号码不同或无法确定，请选“否”。\n\n仅获授权的绑定本人可通过 Kurisu 请求正常关机，无二次确认。确认绑定并开始上报吗？"
+                "确认码　{challenge}\n\n请核对 Kurisu 对你本人绑定请求的回复。若请求来自别人、号码不同或无法确定，请选“否”。\n\n绑定本人可通过 Kurisu 直接关机、查询 Steam 库、控制游戏和雷神，可能消耗加速时长。确认绑定并开始上报吗？"
             ),
             MB_YESNO | MB_DEFBUTTON2,
         ) == IDYES
@@ -167,6 +167,7 @@ fn background(dir: &Path, path: &Path) -> Result<()> {
     let mut usage = crate::health::process::Usage::new();
     let mut session = crate::health::Session::default();
     let mut retry = 5;
+    let mut delivered = crate::control::Delivered::default();
     loop {
         match api.status() {
             Ok(State::Bound) => {}
@@ -220,15 +221,16 @@ fn background(dir: &Path, path: &Path) -> Result<()> {
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_secs();
-                    if let Some((id, adapter)) = crate::shutdown::validate(&job, &nonce, now) {
-                        let ok = sent.elapsed() < Duration::from_secs(12)
+                    if let Some(task) = delivered.accept(&job, &nonce, now) {
+                        let (result, detail) = if sent.elapsed() < Duration::from_secs(12)
                             && matches!(disabled.try_exists(), Ok(false))
-                            && crate::shutdown::request(adapter);
-                        let result = if ok { "shutdown_requested" } else { "declined" };
-                        let _ = api.call(
-                            "status",
-                            serde_json::json!({"shutdownId":id,"result":result}),
-                        );
+                            && wait(dir, 0)
+                        {
+                            task.execute()
+                        } else {
+                            ("declined".to_owned(), String::new())
+                        };
+                        let _ = api.call("status", task.receipt(&result, &detail));
                     }
                 }
                 let fps_label = match fps.status {
@@ -375,7 +377,7 @@ fn run(mode: &str) -> Result<()> {
             "开启"
         };
         match manage(&format!(
-            "已连接 · 已绑定 · 历史记录{state} · 本人远程关机{power}。\r\n{health}\r\n\r\n{NOTICE}"
+            "已连接 · 已绑定 · 历史记录{state} · 本人关机及游戏控制{power}。\r\n{health}\r\n\r\n{NOTICE}"
         ))? {
             POWER => {
                 let enable = disabled.try_exists()?;
@@ -386,9 +388,9 @@ fn run(mode: &str) -> Result<()> {
                 }
                 message(
                     if enable {
-                        "已开启本人远程关机。"
+                        "已开启本人关机及游戏控制。"
                     } else {
-                        "已关闭本人远程关机。"
+                        "已关闭本人关机及游戏控制。"
                     },
                     MB_OK,
                 );
@@ -447,7 +449,7 @@ fn run(mode: &str) -> Result<()> {
     }
     let choice = message(
         &format!(
-            "绑定后，登录 Windows 时会在后台运行。通过 HTTPS 上报 CPU、显卡、内存、网速、前台游戏编号（含 Steam 游戏）和帧率。主群成员可互查。后台自动检查并安装签名更新。\n\n{NOTICE}\n\n不上传窗口标题、进程名或文件路径，默认开启本人远程正常关机。获授权的绑定本人通过 Kurisu 明确要求立即关机后，Windows 不再询问。可在开始菜单更改设置或解绑。\n\n是　开启历史记录并获取设备码（默认）\n否　仅保留最新读数并获取设备码\n取消　退出"
+            "绑定后，登录 Windows 时会在后台运行。通过 HTTPS 上报 CPU、显卡、内存、网速、前台游戏编号（含 Steam 游戏）和帧率。主群成员可互查。后台自动检查并安装签名更新。\n\n{NOTICE}\n\n不上传窗口标题、进程名或文件路径，默认开启本人远程关机及游戏控制。本人可通过 Kurisu 直接关机、查询 Steam 库、启动、关闭或更新游戏、控制雷神加速（可能消耗时长），不再二次确认。可在开始菜单更改设置或解绑。\n\n是　开启历史记录并获取设备码（默认）\n否　仅保留最新读数并获取设备码\n取消　退出"
         ),
         MB_YESNOCANCEL | MB_DEFBUTTON1,
     );

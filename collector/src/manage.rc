@@ -5,7 +5,7 @@ CAPTION "Amadeus Collector"
 FONT 9, "Microsoft YaHei UI"
 BEGIN
     LTEXT "", 1011, 12, 10, 340, 109
-    PUSHBUTTON "切换本人远程关机", 1013, 12, 149, 108, 19
+    PUSHBUTTON "切换本人关机及游戏控制", 1013, 12, 149, 156, 19
     DEFPUSHBUTTON "关闭", IDCANCEL, 292, 124, 60, 19
     PUSHBUTTON "检查更新", 1010, 12, 124, 68, 19
     PUSHBUTTON "配置权限", 1012, 86, 124, 60, 19
