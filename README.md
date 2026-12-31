@@ -1,6 +1,16 @@
-# Amadeus Collector
+# Amadeus Link
 
-Windows x64 个人版和群友版的维护仓库。两版使用 [VERSION](VERSION) 中的版本，个人版另有内部构建编号。旧版 amadeus-home 的采集器目录是迁移前快照，WhatsApp 身份、工具和 IBM 控制仍由 Lab 管理。
+Amadeus Link 是 Windows x64 电脑助手，提供硬件性能采集、游戏帧率监测、上报诊断和本人设备控制。后台由 Rust 实现，按需打开的管理窗口使用 Tauri 和 WebView2。
+
+## 快速开始
+
+- [构建本地检测版](collector/installer/README.md)可在不接入远程服务的情况下查看本机读数。
+- [管理窗口](collector/link/README.md)说明上报延迟、成功率和采集状态。
+- [接收服务](collector/server/README.md)说明设备绑定和自托管接口。远程控制还需要独立部署身份验证和消息入口。仓库不提供生产凭据、签名私钥或现成的云服务授权。
+
+## 组件
+
+两版使用 [VERSION](VERSION) 中的版本，个人版另有内部构建编号。旧版 amadeus-home 的采集器目录是迁移前快照，WhatsApp 身份、工具和 IBM 控制仍由 Lab 管理。
 
 | 范围 | 个人版 | 群友版 |
 |---|---|---|
@@ -20,7 +30,7 @@ Windows x64 个人版和群友版的维护仓库。两版使用 [VERSION](VERSIO
 
 产品版本只读取根目录 VERSION。Cargo 包为内部组件，保留 0.0.0 且禁止发布到 crates.io。候选构建用提交 SHA 区分，正式发布前在已验证的 main 上执行 `bash scripts/amadeus-version.sh bump patch`。补丁位满十进一，例如 0.1.9 到 0.2.0。次版本和主版本分别用 minor 和 major。
 
-RELEASE_NOTES.md 只写本次中文说明，按新功能、修复、其它变更排列。用 `bash scripts/amadeus-version.sh check` 验证。正式提交只包含 VERSION 和 RELEASE_NOTES.md，标题为 `chore(collector): release vX.Y.Z`，单父提交。验证后同步 main，发布并回下载验签，核对同一 SHA 的 `collector/vX.Y.Z` 标签和私有 GitHub Release。保留原下载渠道和上一版可回滚副本。产品仓库独立发布，不触发 Lab 部署。
+RELEASE_NOTES.md 只写本次中文说明，按新功能、修复、其它变更排列。用 `bash scripts/amadeus-version.sh check` 验证。正式提交只包含 VERSION 和 RELEASE_NOTES.md，标题为 `chore(collector): release vX.Y.Z`，单父提交。验证后同步 main，发布并回下载验签，核对同一 SHA 的 `collector/vX.Y.Z` 标签和 GitHub Release。保留原下载渠道和上一版可回滚副本。产品仓库独立发布，不触发 Lab 部署。
 
 ## 验证
 
@@ -36,3 +46,10 @@ python3 grafana/dashboard.py > /tmp/labmen-collector-health.json
 Grafana 使用两个独立的仪表板。登录版 labmen-collector-health.json 支持设备选择、版本、诊断、游戏统计和主进程资源读数。用 --labels 指定仓库外的设备代号与显示名映射，其他设备由数据源发现。
 
 公开对比页 group-pcs.json 必须额外指定 --public-owner 和单独审核的 --labels 映射，只包含个人电脑与明确选定的设备。公开页固定查询范围并聚合去除设备标签，不依赖模板变量。设备重新绑定后须重新核对映射。生成的配置包含内部选择器，不提交仓库。匿名访问仅通过 Grafana 已分享的仪表板，禁止开放数据源。发布前备份，发布后检查匿名返回的元数据及所有面板响应。
+
+
+## 许可
+
+本项目的原创代码采用 [MIT 许可](LICENSE)，沿用 Amadeus Home 的许可和版权声明。第三方组件及资源遵循各自的许可，见 [窗口组件声明](collector/link/notices/)、[传感器声明](collector/sensors/NOTICE.txt) 和安装包内的许可证。
+
+仓库原名为 `amadeus-collector`。旧版安装目录、签名更新协议和 `collector/vX.Y.Z` 标签前缀保持兼容。

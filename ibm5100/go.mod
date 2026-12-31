@@ -1,4 +1,4 @@
-module github.com/ChristmasFox/amadeus-collector/ibm5100
+module github.com/ChristmasFox/amadeus-link/ibm5100
 
 go 1.27.5
 
