@@ -12,6 +12,8 @@ def run():
         for line in sys.stdin.buffer:
             route, body = line.rstrip(b"\n").split(b" ", 1)
             path = route.decode("ascii")
+            if path == "/v1/push":
+                test.now += 6
             if path.startswith("/internal/"):
                 body = dict(test.me, **json.loads(body))
             response = test.post(path, body)
