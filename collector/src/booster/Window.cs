@@ -304,6 +304,27 @@ public class CollectorLeiGod {
         }
     }
 
+    // A read-only query can inspect an elevated client's identity and start time
+    // without requesting any rights to control it.
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access,bool inherit,int pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
+    static extern bool QueryFullProcessImageName(IntPtr handle,int flags,System.Text.StringBuilder path,ref int length);
+    [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr handle,out long created,out long exit,out long kernel,out long user);
+    public static DateTime VerifiedStart(int pid,string file) {
+        IntPtr handle=OpenProcess(0x1000,false,pid);
+        if(handle==IntPtr.Zero) throw new InvalidOperationException();
+        try {
+            long created,exit,kernel,user;
+            int size=32768;
+            var path=new System.Text.StringBuilder(size);
+            if(!QueryFullProcessImageName(handle,0,path,ref size) ||
+               !String.Equals(path.ToString(),file,StringComparison.OrdinalIgnoreCase) ||
+               !GetProcessTimes(handle,out created,out exit,out kernel,out user) || exit!=0)
+                throw new InvalidOperationException();
+            return DateTime.FromFileTime(created);
+        } finally { CloseHandle(handle); }
+    }
     static int[] ids;
     static string client;
     static List<IntPtr> Targets() {

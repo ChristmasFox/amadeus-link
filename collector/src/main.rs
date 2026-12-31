@@ -43,6 +43,10 @@ fn main() -> std::io::Result<()> {
     match args.as_slice() {
         [] => probe(),
         #[cfg(windows)]
+        [flag, action, app, stamp] if flag == "--leigod-once" => {
+            std::process::exit(booster::once(action, app, stamp).unwrap_or(1))
+        }
+        #[cfg(windows)]
         [mode] if mode == "--ibm-stream" => stream_hardware(),
         #[cfg(windows)]
         [mode] if mode == "--preview" => app::preview(),

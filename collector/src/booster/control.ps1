@@ -18,7 +18,12 @@ function Verified($file, $hash) {
 
 function Clients {
     foreach ($p in @(Get-Process -Name leigod -ErrorAction SilentlyContinue)) {
-        if ($p.SessionId -ne $session -or $p.Path -ne $exe) {throw 'session'}
+        if ($p.SessionId -ne $session) {throw 'session'}
+        if ($mode -eq 'status') {
+            [pscustomobject]@{Id=$p.Id;StartTime=[CollectorLeiGod]::VerifiedStart($p.Id,$exe)}
+            continue
+        }
+        if ($p.Path -ne $exe) {throw 'session'}
         $p
     }
 }
@@ -115,6 +120,7 @@ function Run {
     $exe = $env:AMADEUS_BOOST_EXE
     $base = [IO.Path]::GetDirectoryName($exe)
     if (!(Verified $exe 'E1F34E1D7587E7A00DFDD67747EB3ACE8F9CDDBB952966B497FD71B1162C0D8A')) {return 'unsupported'}
+    LoadWindow
     $clients = @(Clients)
     if ($mode -eq 'status' -and !$clients.Count) {return 'client_not_running'}
     $games = @{}
@@ -122,7 +128,6 @@ function Run {
         $games = Catalog ([IO.Path]::Combine($base,'resources','static')) $app
         if (!$games.Count) {return 'no_matching_title'}
     }
-    if ($mode -ne 'status') { LoadWindow }
     if (!$clients.Count) {
         if ($mode -eq 'pause') {return 'client_not_running'}
         if (@(Clients).Count -or (Get-Process leigod_launcher -ErrorAction SilentlyContinue)) {return 'client_starting'}

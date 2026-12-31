@@ -21,6 +21,7 @@ const RESULTS: &[&str] = &[
     "obstructed",
     "unsupported",
     "not_installed",
+    "declined",
 ];
 
 fn mode(action: &str, app_id: u32) -> Option<&'static str> {
@@ -36,6 +37,7 @@ fn mode(action: &str, app_id: u32) -> Option<&'static str> {
 fn report(mode: &str, out: &[u8]) -> (String, String) {
     let code = std::str::from_utf8(out).unwrap_or_default().trim();
     let detail = match code {
+        "declined" => "未同意本次雷神操作",
         "client_not_running" => "雷神未运行",
         "client_starting" => "正在启动雷神，尚未确认登录或加速",
         "client_running" => "雷神进程已运行",
@@ -193,6 +195,89 @@ fn invoke(mode: &str, app_id: u32, exe: &std::path::Path) -> Option<Vec<u8>> {
 }
 
 #[cfg(windows)]
+fn consent(action: &str, app: u32) -> Option<Vec<u8>> {
+    use std::{
+        os::windows::ffi::OsStrExt,
+        os::windows::io::{FromRawHandle, OwnedHandle},
+    };
+    use windows_sys::{
+        Win32::{
+            Foundation::{ERROR_CANCELLED, GetLastError, WAIT_OBJECT_0},
+            System::{
+                SystemInformation::GetTickCount64,
+                Threading::{GetExitCodeProcess, WaitForSingleObject},
+            },
+            UI::Shell::*,
+        },
+        core::w,
+    };
+    let file: Vec<u16> = std::env::current_exe()
+        .ok()?
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let stamp = unsafe { GetTickCount64() };
+    let params: Vec<u16> = format!("--leigod-once {action} {app} {stamp}")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: file.as_ptr(),
+        lpParameters: params.as_ptr(),
+        nShow: 1,
+        ..Default::default()
+    };
+    unsafe {
+        if ShellExecuteExW(&mut info) == 0 {
+            return (GetLastError() == ERROR_CANCELLED).then(|| b"declined".to_vec());
+        }
+        if info.hProcess.is_null() {
+            return None;
+        }
+        let _handle = OwnedHandle::from_raw_handle(info.hProcess);
+        let mut code = 0;
+        if WaitForSingleObject(info.hProcess, 35000) != WAIT_OBJECT_0
+            || GetExitCodeProcess(info.hProcess, &mut code) == 0
+        {
+            return None;
+        }
+        RESULTS
+            .get(code.checked_sub(100)? as usize)
+            .map(|s| s.as_bytes().to_vec())
+    }
+}
+
+fn one_shot(action: &str, app: u32, stamp: u64, now: u64) -> Option<&'static str> {
+    if app >= 10_000_000 || now.checked_sub(stamp)? > 18000 {
+        return None;
+    }
+    mode(action, app).filter(|m| *m != "status")
+}
+
+// A single UAC-approved invocation can perform only the original window operation.
+// No network, update, Steam launch or persistent background entry points here.
+#[cfg(windows)]
+pub fn once(action: &str, app: &str, stamp: &str) -> Option<i32> {
+    use windows_sys::Win32::{System::SystemInformation::GetTickCount64, UI::Shell::IsUserAnAdmin};
+    let app = app.parse::<u32>().ok()?;
+    let mode = one_shot(action, app, stamp.parse().ok()?, unsafe {
+        GetTickCount64()
+    })?;
+    if unsafe { IsUserAnAdmin() } == 0 || (app > 0 && !crate::games::installed(app)) {
+        return None;
+    }
+    let result = invoke(mode, app, &installed_exe()?)?;
+    RESULTS
+        .iter()
+        .position(|s| s.as_bytes() == result)
+        .map(|i| 100 + i as i32)
+}
+
+#[cfg(windows)]
 pub fn execute(action: &str, app_id: u32) -> (String, String) {
     let Some(mode) = mode(action, app_id) else {
         return ("declined".into(), String::new());
@@ -203,12 +288,32 @@ pub fn execute(action: &str, app_id: u32) -> (String, String) {
     let Some(exe) = installed_exe() else {
         return report(mode, b"unsupported");
     };
-    report(mode, &invoke(mode, app_id, &exe).unwrap_or_default())
+    let response =
+        if mode == "status" || unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } != 0 {
+            invoke(mode, app_id, &exe)
+        } else {
+            consent(action, app_id)
+        };
+    report(mode, &response.unwrap_or_default())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_shot_excludes_reads_stale_requests_and_non_booster_actions() {
+        assert_eq!(one_shot("boost_start", 578080, 100, 18099), Some("start"));
+        for (action, app, now) in [
+            ("boost_start", 0, 101),
+            ("launch", 578080, 101),
+            ("boost_status", 0, 101),
+            ("boost_open", 0, 99),
+            ("boost_pause", 0, 18101),
+            ("boost_start", 10000000, 100),
+        ] {
+            assert_eq!(one_shot(action, app, 100, now), None);
+        }
+    }
     #[test]
     fn only_fixed_operations_and_explicit_start_target() {
         assert_eq!(mode("boost_start", 0), None);
