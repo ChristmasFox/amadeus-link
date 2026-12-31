@@ -12,7 +12,9 @@ const RESULTS: &[&str] = &[
     "not_accelerated",
     "paused",
     "game_running",
-    "ready",
+    "detail_requested",
+    "ambiguous_game",
+    "reset_unconfirmed",
     "no_matching_title",
     "target_not_confirmed",
     "locked",
@@ -62,7 +64,11 @@ fn report(mode: &str, out: &[u8]) -> (String, String) {
         "not_accelerated" => "未在加速，计时状态需单独核实",
         "paused" if mode == "pause" => "雷神界面已恢复开启时长，日志确认停止加速",
         "game_running" => "仍有游戏正在运行",
-        "ready" if mode == "open" => "目标游戏详情已就绪",
+        "detail_requested" if mode == "open" => "雷神已接收打开游戏详情的请求",
+        "ambiguous_game" => "雷神目录有多个匹配项，未能确定当前地区的游戏",
+        "reset_unconfirmed" if mode == "start" => {
+            "已加速，未确认清除自动加速参数，请在暂停后核对计时"
+        }
         "no_matching_title" => "雷神目录未匹配该游戏",
         "target_not_confirmed" => "未确认当前加速目标，未暂停",
         "locked" => "桌面不可用",
@@ -274,7 +280,7 @@ fn one_shot(action: &str, app: u32, stamp: u64, now: u64) -> Option<&'static str
     mode(action, app).filter(|m| *m != "status")
 }
 
-// A single UAC-approved invocation can perform only the original window operation.
+// A single UAC-approved invocation can perform only the original LeiGod operation.
 // No network, update, Steam launch or persistent background entry points here.
 #[cfg(windows)]
 pub fn once(action: &str, app: &str, stamp: &str) -> Option<i32> {
@@ -346,7 +352,8 @@ mod tests {
             "clicked",
             "pause_verified",
             "paused",
-            "ready",
+            "detail_requested",
+            "sent",
             "",
         ] {
             assert_eq!(report("start", value.as_bytes()).0, "unconfirmed");
@@ -359,6 +366,6 @@ mod tests {
             );
         }
         assert_eq!(report("pause", b"paused").0, "paused");
-        assert_eq!(report("open", b"ready").0, "ready");
+        assert_eq!(report("open", b"detail_requested").0, "detail_requested");
     }
 }

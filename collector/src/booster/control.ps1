@@ -17,24 +17,17 @@ function Verified($file, $hash) {
 }
 
 function Clients {
+    $live = @{}
     foreach ($p in @(Get-Process -Name leigod -ErrorAction SilentlyContinue)) {
         if ($p.SessionId -ne $session) {throw 'session'}
-        if ($mode -eq 'status') {
-            try { $created = [CollectorLeiGod]::VerifiedStart($p.Id,$exe) }
-            catch {
-                if (!(Get-Process -Id $p.Id -ErrorAction SilentlyContinue)) {continue}
-                throw
-            }
-            [pscustomobject]@{Id=$p.Id;StartTime=$created}
-            continue
-        }
-        if ($p.Path -ne $exe) {throw 'session'}
-        $p
+        try { $live[[string]$p.Id] = $worker::VerifiedStart($p.Id,$exe) }
+        catch { if (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) {throw} }
     }
+    return $live
 }
 
 # A title is accepted only from an exact numeric Steam URI in LeiGod's installed catalog.
-function Catalog($folder, $target) {
+function Catalog($folder, $target, $region) {
     $uri = 'steam://rungameid/' + $target
     $games = @{}
     foreach ($f in [IO.Directory]::EnumerateFiles($folder)) {
@@ -53,10 +46,12 @@ function Catalog($folder, $target) {
         } catch {continue} finally {$gzip.Dispose(); $stream.Dispose(); $buffer.Dispose()}
         foreach ($game in $data.game_list) {
             $id = [string]$game.id
-            if ($game.client_launch_config_v11.Steam -ceq $uri -and $id -match '^[1-9][0-9]{0,9}$' -and
-                $game.title -is [string] -and $game.title -match '^[^\p{C}]{1,80}$') {
-                $games[$id] = @($games[$id]) + $game.title
-            }
+            if ($game.client_launch_config_v11.Steam -cne $uri -or [string]$game.is_show_v11 -ceq '0' -or
+                $id -cnotmatch '^[1-9][0-9]{0,9}\z' -or [long]$id -gt [int]::MaxValue -or
+                $game.title -isnot [string] -or $game.title -notmatch '^[^\p{C}]{1,80}\z') {continue}
+            $regions = @($game.area.include_region_codes -split ',' | Where-Object {$_})
+            if ($null -ne $region -and $regions.Count -and $region -notin $regions) {continue}
+            $games[$id] = $game.title
         }
     }
     return $games
@@ -64,14 +59,16 @@ function Catalog($folder, $target) {
 
 function ParseEvents($lines, $born, $games, $target) {
     $state = 'unknown'
-    $title = ''
+    $title = $stamp = ''
     foreach ($line in $lines) {
         if ($line -notmatch '^\[(\d+)\]\[([\d :-]+\.\d+)\] \[\w+\] +(.+)$') {continue}
         $key = $Matches[1]
+        $time = $Matches[2]
         $event = $Matches[3]
-        if (!$born.ContainsKey($key) -or $Matches[2] -lt $born[$key]) {continue}
-        if ($event -match '^ipc handle (stop|start)-acc with ') {$state = 'needs_attention'}
+        if (!$born.ContainsKey($key) -or $time -lt $born[$key] -or $time -lt $stamp) {continue}
+        if ($event -match '^ipc handle (stop|start)-acc with ') {$stamp=$time; $state='needs_attention'; continue}
         if ($event -notmatch '^notify \[accelerating-status-change\] (.+)$') {continue}
+        $stamp = $time
         $state = 'needs_attention'
         try {$item = $Matches[1] | ConvertFrom-Json} catch {continue}
         if ($item.status -ceq 'normal') {$state='not_accelerated'; continue}
@@ -79,13 +76,13 @@ function ParseEvents($lines, $born, $games, $target) {
         $name = $item.option.game_name
         if ($item.status -ceq 'running' -and $id -match '^[1-9][0-9]{0,9}$' -and
             [string]$item.option.game_id -ceq $id -and $name -is [string] -and $name -match '^[^\p{C}]{1,80}$') {
-            if ($target -eq 0 -or $games[$id] -ccontains $name) {
+            if ($target -eq 0 -or $games[$id] -ceq $name) {
                 $title = $name
                 $state = 'accelerated'
             } else {$state = 'other_game'}
         }
     }
-    return @{state=$state; title=$title}
+    return @{state=$state; title=$title; stamp=$stamp}
 }
 
 # Protocol records only. Never export a log line or infer success from a clock button.
@@ -101,56 +98,115 @@ function RouteEvidence($lines, $born, $games, $target, [datetime]$now) {
         $payload = $Matches[3]
         if ($payload -ceq "heartbeat") {continue}
         if (!$born.ContainsKey($key) -or $stamp -lt $born[$key]) {continue}
-        if ($stamp -lt $cutoff -or $stamp -gt $upper) {return}
+        if ($stamp -gt $upper) {return}
         try {
             [void][datetime]::ParseExact($stamp,$format,$culture)
             $record = $payload | ConvertFrom-Json -ErrorAction Stop
         } catch {return}
-        if ($record.method -in 100006,100007) {return}
-        if ($record.method -ne 100008) {continue}
-        if ($record.code -ne 200) {return}
+        if ($record.method -notin 100006,100007,100008) {continue}
+        $pending = @{state='needs_attention'; stamp=$stamp}
+        if ($record.code -ne 200 -or $record.method -eq 100006) {
+            if ($stamp -ge $cutoff) {return $pending}
+            return
+        }
+        if ($record.method -eq 100007) {
+            $id = [string]$record.data.game_id
+            if ($id -ne '-1' -and ($id -notmatch '^[1-9][0-9]*$' -or ($target -and !$games.ContainsKey($id)))) {return $pending}
+            return @{state='not_accelerated'; stamp=$stamp}
+        }
+        if ($stamp -lt $cutoff) {return}
         # Notification 7 is a live route sample, 1 is the acceleration result.
         if ($record.notify -eq 7) {
-            if ($null -eq $record.data.line_delay -or $null -eq $record.data.timestamp) {return}
+            if ([string]$record.data.delay -notmatch '^[0-9]+$' -and
+                ($null -eq $record.data.line_delay -or $null -eq $record.data.timestamp)) {return $pending}
         } elseif ($record.notify -eq 1) {
             if (($record.data.acc_result -isnot [long] -and $record.data.acc_result -isnot [int]) -or
                 ($record.data.accinfo_code -isnot [long] -and $record.data.accinfo_code -isnot [int]) -or
-                $record.data.acc_result -ne 0 -or $record.data.accinfo_code -ne 0) {return}
-        } elseif ($record.notify -in 19,36) {continue}
-        else {return}
+                $record.data.acc_result -ne 0 -or $record.data.accinfo_code -ne 0) {return $pending}
+        } else {continue}
         $id = [string]$record.data.game_id
         if ($id -notmatch '^[1-9][0-9]{0,9}$') {return}
-        if ($target -and !$games.ContainsKey($id)) {return @{state='other_game'}}
-        return @{state='accelerated'}
+        if ($target -and !$games.ContainsKey($id)) {return @{state='other_game'; stamp=$stamp}}
+        return @{state='accelerated'; stamp=$stamp}
     }
 }
 
-function LogTail($file,$limit) {
-    if (![IO.File]::Exists($file)) {return}
-    $stream = [IO.File]::Open($file,'Open','Read','ReadWrite,Delete')
+# Use the region of the installed client, not the selected game server.
+function ClientRegion($folder) {
     try {
-        $stream.Position = [Math]::Max([long]0, $stream.Length-$limit)
-        $reader = [IO.StreamReader]::new($stream,[Text.Encoding]::UTF8)
-        return ,($reader.ReadToEnd() -split '\r?\n')
-    } finally {$stream.Dispose()}
+        $file = [IO.DirectoryInfo]::new($folder).GetFiles('*.json') | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if (!$file -or $file.Length -gt 2MB) {return}
+        $data = [IO.File]::ReadAllText($file.FullName) | ConvertFrom-Json
+        foreach ($event in $data.events) {
+            if ($event.name -ceq 'renderer.game_list_init.start' -and [string]$event.detail.regionCode -match '^\d+$') {
+                return [string]$event.detail.regionCode
+            }
+        }
+    } catch {return}
 }
 
-function Current {
+# The file name may still refer to the day the client started.
+function LogFiles($kind) {
+    foreach ($dir in $logDirs) {
+        if (![IO.Directory]::Exists($dir)) {continue}
+        [IO.DirectoryInfo]::new($dir).GetFiles("$kind-*.log") |
+            Where-Object Name -Match '^(log|main|socket)-\d{4}-\d{1,2}-\d{1,2}\.log$' |
+            Sort-Object LastWriteTimeUtc | Select-Object -Last 2
+    }
+}
+
+function Mark {
+    $cursor = @{}
+    foreach ($kind in 'main','socket','log') {
+        foreach ($file in LogFiles $kind) {$cursor[$file.FullName] = $file.Length}
+    }
+    $cursor.since = [datetime]::Now
+    return $cursor
+}
+
+function LogTail($kind,$mark) {
+    $limit = if ($kind -eq 'main') {2000000} else {65536}
+    foreach ($file in (LogFiles $kind | Sort-Object LastWriteTimeUtc)) {
+        try {
+            $stream = [IO.File]::Open($file.FullName,'Open','Read','ReadWrite,Delete')
+            $offset = if ($mark) {[long]$mark[$file.FullName]} else {0L}
+            if ($offset -gt $stream.Length) {$offset = 0L}
+            $stream.Position = [Math]::Max($offset,$stream.Length-$limit)
+            $reader = [IO.StreamReader]::new($stream,[Text.Encoding]::UTF8)
+            $text = $reader.ReadToEnd()
+            if ($mark) {$text = $text.Substring(0,$text.LastIndexOf([char]10)+1)}
+            $text -split '\r?\n'
+        } catch [IO.FileNotFoundException] {continue}
+        finally {if ($stream) {$stream.Dispose()}}
+    }
+}
+
+function SessionStarts($mark) {
     $born = @{}
-    $culture = [Globalization.CultureInfo]::InvariantCulture
-    foreach ($p in $clients) {$born[[string]$p.Id]=$p.StartTime.ToString('yyyy-MM-dd HH:mm:ss.fff',$culture)}
-    $day = [datetime]::Now.ToString('yyyy-MM-dd',$culture)
-    $dir = [IO.Path]::Combine($base,'resources','llogs')
-    $state = @{state='unknown'}
-    try {
-        $lines = LogTail ([IO.Path]::Combine($dir,"main-$day.log")) 2000000
-        $state = ParseEvents $lines $born $games $app
-    } catch { $state = @{state='unknown'} }
-    if ($state.state -ne 'unknown' -or $mode -eq 'pause') {return $state}
-    $lines = LogTail ([IO.Path]::Combine($dir,"socket-$day.log")) 65536
-    $route = RouteEvidence $lines $born $games $app ([datetime]::Now)
-    if ($route) {return $route}
+    foreach ($id in $clients.Keys) {
+        $start = if ($clients[$id] -lt $mark.since) {$mark.since} else {$clients[$id]}
+        $born[$id]=$start.ToString('yyyy-MM-dd HH:mm:ss.fff',[Globalization.CultureInfo]::InvariantCulture)
+    }
+    return $born
+}
+
+function Current($mark) {
+    $born = SessionStarts $mark
+    $state = ParseEvents @(LogTail 'main' $mark) $born $games $app
+    if ($mode -eq 'pause') {return $state}
+    $route = RouteEvidence @(LogTail 'socket' $mark) $born $games $app ([datetime]::Now)
+    if ($route -and $route.stamp -gt $state.stamp) {return $route}
     return $state
+}
+
+function Dispatched($path,$mark) {
+    $born = SessionStarts $mark
+    $jump = 'jump:path=' + [regex]::Escape($path) + '(?![a-zA-Z0-9_&/=])'
+    foreach ($line in LogTail 'log' $mark) {
+        if ($line -cmatch '^\[(\d+)\]\[([\d :-]+\.\d+)\] \[\w+\] +\[deepLink\] dispatch notify-renderer:.*open-client-page' -and
+            $born.ContainsKey($Matches[1]) -and $Matches[2] -ge $born[$Matches[1]] -and $line -cmatch $jump) {return $true}
+    }
+    return $false
 }
 
 function LoadWindow {
@@ -168,66 +224,93 @@ function LoadWindow {
         $options.GenerateInMemory = $true
         $options.ReferencedAssemblies.AddRange([string[]]$refs)
         $build = $compiler.CompileAssemblyFromSource($options, [string[]]@($source))
-        if ($build.Errors.HasErrors -or !$build.CompiledAssembly.GetType('CollectorLeiGod')) {throw 'window compilation'}
+        if ($build.Errors.HasErrors) {throw 'window compilation'}
+        return $build.CompiledAssembly.GetType('CollectorLeiGod',$true)
     } finally {$compiler.Dispose()}
 }
 
+# Take one snapshot, perform one operation, then only observe. A dispatched
+# navigation alone never confirms that time is being consumed for the game.
+function Issue($action,$value) {
+    $original = $clients
+    $openingHome = $action -eq 'open' -and $value -ceq 'home'
+    $mark = Mark
+    $result = $worker::Run($exe,[int[]]@($clients.Keys),$action,$value)
+    if ($result -notin 'sent','pause_verified') {return $result}
+    do {
+        $clients = Clients
+        if ($original.Count) {
+            foreach ($id in @($clients.Keys)) {
+                if ($clients[$id] -ne $original[$id]) {$clients.Remove($id)}
+            }
+            if (!$clients.Count) {return 'unconfirmed'}
+        }
+        if ($action -eq 'open') {
+            if (Dispatched $value $mark) {
+                if ($openingHome) {return 'client_running'}
+                return 'detail_requested'
+            }
+        } else {
+            $after = Current $mark
+            if ($action -eq 'start' -and $after.state -in 'accelerated','other_game') {return $after.state}
+            if ($action -eq 'pause' -and $after.state -eq 'not_accelerated') {return 'paused'}
+        }
+        Start-Sleep -Milliseconds 350
+    } while ($timer.ElapsedMilliseconds -lt 28000)
+    if ($openingHome) {return 'client_starting'}
+    if ($action -eq 'start') {return 'sent'}
+    return 'unconfirmed'
+}
+
 function Run {
+    if ($mode -notin 'open','start','pause','status' -or ($mode -eq 'start' -and !$app)) {return 'declined'}
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     $exe = $env:AMADEUS_BOOST_EXE
     $base = [IO.Path]::GetDirectoryName($exe)
     if (!(Verified $exe 'E1F34E1D7587E7A00DFDD67747EB3ACE8F9CDDBB952966B497FD71B1162C0D8A')) {return 'unsupported'}
-    LoadWindow
-    $clients = @(Clients)
-    if ($mode -eq 'status' -and !$clients.Count) {return 'client_not_running'}
-    $games = @{}
-    if ($app) {
-        $games = Catalog ([IO.Path]::Combine($base,'resources','static')) $app
-        if (!$games.Count) {return 'no_matching_title'}
-    }
+    $worker = LoadWindow
+    $clients = Clients
+    $profileDir = [IO.Path]::Combine($env:APPDATA,'leigod')
+    $logDirs = @([IO.Path]::Combine($base,'resources','llogs'),
+                 [IO.Path]::Combine($profileDir,'llogs'),[IO.Path]::Combine($profileDir,'logs'))
     if (!$clients.Count) {
-        if ($mode -eq 'pause') {return 'client_not_running'}
-        if (@(Clients).Count -or (Get-Process leigod_launcher -ErrorAction SilentlyContinue)) {return 'client_starting'}
-        $launcher = [IO.Path]::Combine($base,'leigod_launcher.exe')
-        if (!(Verified $launcher 'EF8F7BA8EC0B5C241826650ED76CA2A6E97CFA9EF64453945A770432C985B1DF')) {return 'unsupported'}
-        $result = [CollectorLeiGod]::Run($launcher,@(),@('launch'))
-        if ($result -ne 'client_starting') {return $result}
-        $clients = @(Clients)
-        if (!$clients.Count) {return 'client_starting'}
+        if ($mode -in 'status','pause') {return 'client_not_running'}
+        if ((Clients).Count -or (Get-Process leigod_launcher -ErrorAction SilentlyContinue)) {return 'client_starting'}
+        $result = Issue 'open' 'home'
+        if ($result -ne 'client_running' -or !$app) {return $result}
+        Start-Sleep -Milliseconds 1500
+        $clients = Clients
+        if (!$clients.Count) {return 'client_not_running'}
     }
     if ($mode -eq 'open' -and !$app) {return 'client_running'}
-    $labels = @(foreach ($names in $games.Values) {foreach ($name in $names) {if ($name) {$name}}})
+    $games = @{}
+    if ($app) {
+        $region = ClientRegion ([IO.Path]::Combine($profileDir,'startup-metrics'))
+        $games = Catalog ([IO.Path]::Combine($base,'resources','static')) $app $region
+        if (!$games.Count) {return 'no_matching_title'}
+    }
     $before = Current
     if ($mode -eq 'status') {
-        if ($app -and $before.state -eq 'unknown') {return [CollectorLeiGod]::ConfirmTimer($exe,$clients.Id,$labels)}
-        if ($before.state -eq 'unknown') {return 'no_session_evidence'}
-        return $before.state
+        if ($before.state -ne 'unknown') {return $before.state}
+        if (!$app) {return 'no_session_evidence'}
+        return $worker::ConfirmTimer($exe,[int[]]@($clients.Keys),[string[]]@($games.Values))
     }
     if ($mode -eq 'pause') {
         if ($before.state -ne 'accelerated') {return 'target_not_confirmed'}
-        $labels = @($before.title)
-    } else {
-        if ($before.state -notin 'not_accelerated','unknown') {return $before.state}
-        if (!$labels.Count) {return 'no_matching_title'}
+        return Issue 'pause' $before.title
     }
-    $result = [CollectorLeiGod]::Run($exe,$clients.Id,(@($mode)+$labels))
-    if ($result -eq 'timer_verified') {
-        $verified = Current
-        if ($verified.state -in 'unknown','accelerated') {return 'accelerated'}
-    }
-    if ($result -notin 'clicked','pause_verified','timer_verified') {return $result}
-    for ($i=0;$i -lt 20;$i++) {
-        $alive = @(Clients)
-        # Renderer churn does not invalidate evidence from the original live process.
-        $clients = @($clients | Where-Object { $alive.Id -contains $_.Id -and !$_.HasExited })
-        if (!$clients.Count) {return 'unconfirmed'}
-        $after = Current
-        if ($mode -eq 'start' -and $after.state -eq 'accelerated') {return 'accelerated'}
-        if ($mode -eq 'start' -and $i -eq 6 -and $after.state -eq 'unknown' -and
-            [CollectorLeiGod]::ConfirmTimer($exe,$clients.Id,$labels) -eq 'accelerated') {return 'accelerated'}
-        if ($mode -eq 'pause' -and $result -eq 'pause_verified' -and $after.state -eq 'not_accelerated') {return 'paused'}
-        Start-Sleep -Milliseconds 400
-    }
-    return 'unconfirmed'
+    if ($before.state -notin 'not_accelerated','unknown') {return $before.state}
+    if ($games.Count -ne 1) {return 'ambiguous_game'}
+    if ($timer.ElapsedMilliseconds -ge 22000) {return 'client_starting'}
+    $path = 'gameDetail/' + @($games.Keys)[0]
+    if ($mode -eq 'open') {return Issue 'open' $path}
+    $result = Issue 'start' ($path + '&auto_speed=1')
+    if ($result -notin 'accelerated','sent') {return $result}
+    # Clear auto_speed even on timeout: leaving it set can restart billing after a pause.
+    $reset = Issue 'open' $path
+    if ($result -eq 'sent') {return 'unconfirmed'}
+    if ($reset -ne 'detail_requested') {return 'reset_unconfirmed'}
+    return 'accelerated'
 }
 
 try { $out = Run }

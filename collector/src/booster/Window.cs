@@ -25,7 +25,6 @@ public class CollectorLeiGod {
     [DllImport("user32.dll")] static extern int GetClassName(IntPtr h, System.Text.StringBuilder text, int n);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     delegate bool Callback(IntPtr h, IntPtr arg);
-    static readonly List<string> Report = new List<string>();
     static IntPtr win;
     static int owner;
 
@@ -42,7 +41,6 @@ public class CollectorLeiGod {
     }
     static uint lastInput;
     static volatile bool done;
-    static bool selected;
     static IntPtr previous;
     // Electron may activate itself even after a nonactivating show. Never override a
     // switch to another app. Do not log foreground window titles or process names.
@@ -110,47 +108,6 @@ public class CollectorLeiGod {
             return Normalize(Recognize(crop).Text);
         }
     }
-    static Point promo;
-    static bool dismissed;
-    // Only the winter campaign with a red bow, gold banner and a circled X.
-    static Point WinterClose(Bitmap b) {
-        int w=b.Width,h=b.Height;
-        if(Math.Abs((double)w/h-1.6)>.03)return Point.Empty;
-        foreach(int x in new[]{45,50,55}){
-            var bow=b.GetPixel(w*x/100,h*30/100);
-            var gold=b.GetPixel(w*x/100,h*70/100);
-            if(bow.R<190 || bow.G>75 || bow.B>100 ||
-               gold.R<205 || gold.G<130 || gold.G>235 || gold.B>90)return Point.Empty;
-        }
-        Func<int,int,bool> white=(x,y)=>{
-            var c=b.GetPixel(x,y);
-            return c.R>150 && c.G>170 && c.B>180;
-        };
-        int r=(int)Math.Round(w*.0116);
-        Point found=Point.Empty;
-        for(int y=h*25/100;y<h*27/100;y++)for(int x=w*72/100;x<w*74/100;x++){
-            if(!white(x,y))continue;
-            int hits=0;
-            for(int i=0;i<32;i++){
-                double a=i*Math.PI/16;
-                for(int d=r-1;d<=r+1;d++){
-                    if(white(x+(int)Math.Round(d*Math.Cos(a)),y+(int)Math.Round(d*Math.Sin(a)))){
-                        hits++; break;
-                    }
-                }
-            }
-            if(hits<29)continue;
-            int arms=0;
-            foreach(int dx in new[]{-1,1})foreach(int dy in new[]{-1,1}){
-                int k=r/4;
-                if(white(x+dx*k,y+dy*k) && !white(x+dx*k,y) && !white(x,y+dy*k))arms++;
-            }
-            if(arms!=4)continue;
-            if(!found.IsEmpty && (Math.Abs(found.X-x)>2 || Math.Abs(found.Y-y)>2))return Point.Empty;
-            found=new Point(x,y);
-        }
-        return found;
-    }
     static OcrResult Read(bool timer=false) {
         Rectangle r;
         int pid;
@@ -171,8 +128,6 @@ public class CollectorLeiGod {
             }
             clockPoint=PauseControl(bitmap);
             dimmed=clockPoint.IsEmpty && !BrightClock(bitmap);
-            promo=dimmed && !dismissed && (request[0]=="open" || request[0]=="start")
-                ? WinterClose(bitmap) : Point.Empty;
             return Recognize(bitmap);
         }
     }
@@ -206,7 +161,7 @@ public class CollectorLeiGod {
         }
         return true;
     }
-    static string[] request;
+    static string[] titles;
     static string Normalize(string value) {return value.Replace(" ","").Trim();}
     static Point Center(OcrLine line) {
         var first=line.Words.First().BoundingRect;
@@ -214,42 +169,13 @@ public class CollectorLeiGod {
         return new Point((int)((first.X+last.Right)/2),(int)((first.Y+last.Bottom)/2));
     }
     static Rectangle bounds;
-    static bool Match(OcrLine line, string label, string zone) {
-        var p=Center(line);
-        string text=Normalize(line.Text);
-        if(label=="title"){
-            if(!request.Skip(1).Any(name=>Normalize(name)==text))return false;
-        } else if (text!=label) return false;
-        double x=(double)p.X/bounds.Width, y=(double)p.Y/bounds.Height;
-        if(zone=="side") return x<.20 && y>.31;
-        if(zone=="game") return x>.25 && x<.70 && y>.08 && y<.24;
-        if(zone=="clock") return x>.55 && x<.95 && y<.065;
-        return x>.2 && x<.45 && y>.3 && y<.78;
-    }
-    static OcrLine Find(OcrResult data,string label,string zone) {
-        return data.Lines.Where(l=>Match(l,label,zone)).SingleOrDefault();
-    }
-    static string Decide(OcrResult data,out Point hit) {
-        hit=Point.Empty;
-        if(!promo.IsEmpty){hit=promo;return "winter_close";}
-        if(dimmed)return "obstructed";
-        var side=Find(data,"title","side");
-        var title=Find(data,"title","game");
-        var start=Find(data,"开始加速","action");
-        var paused=Find(data,"开启时长","clock");
-        var clock=Find(data,"暂停时长","clock");
-        if (title==null) {
-            if(side==null || paused==null || clock!=null)return "needs_attention";
-            hit=Center(side);
-            return "selectable";
-        }
-        if (!clockPoint.IsEmpty && paused==null && start==null) {
-            hit=clockPoint;
-            return "timing";
-        }
-        if (start==null || paused==null || clock!=null || !clockPoint.IsEmpty)return "needs_attention";
-        hit=Center(start);
-        return "ready";
+    static bool HasLabel(OcrResult data, string text, bool clock) {
+        return data.Lines.Any(line=>{
+            if(Normalize(line.Text)!=text)return false;
+            var p=Center(line);
+            double x=(double)p.X/bounds.Width, y=(double)p.Y/bounds.Height;
+            return clock ? x>.55 && x<.95 && y<.065 : x>.2 && x<.45 && y>.3 && y<.78;
+        });
     }
     // The game-specific elapsed timer counts up. The account balance in the
     // title bar counts down even without the requested game being accelerated.
@@ -286,7 +212,7 @@ public class CollectorLeiGod {
             if(point.X<bounds.Width*.25 || point.X>bounds.Width*.70 ||
                point.Y<bounds.Height*.08 || point.Y>bounds.Height*.20)continue;
             string text=Normalize(line.Text);
-            foreach(string name in request.Skip(1)){
+            foreach(string name in titles){
                 var title=Normalize(name);
                 if(title.Length!=0 && (text==title || text==title+"Steam/Epic"))return true;
             }
@@ -339,7 +265,7 @@ public class CollectorLeiGod {
             SetProcessDPIAware();
             ids=processes;
             client=file;
-            request=new[]{"inspect"}.Concat(names).ToArray();
+            titles=names;
             var targets=Targets();
             if(targets.Count!=1)return "window_unavailable";
             win=targets[0];
@@ -348,30 +274,19 @@ public class CollectorLeiGod {
             return TimerAdvanced() ? "accelerated" : (timerFailure ?? "no_session_evidence");
         } catch(Exception) {return "status_unavailable";}
     }
-    static void InspectOnce() {
-
-        string mode=request[0];
-        Point first,second;
-        if(!GetClientRect(win,out bounds))return;
-        string state=Decide(Read(),out first);
-        if(mode=="start" && state=="timing" && TimerAdvanced()){
-            Report.Add("accelerated"); return;
-        }
-        Report.Add(state);
-        // Select a matching favorite first. Only the second inspection may start billing.
-        if(mode=="start" && state=="selectable" && !selected) { selected=true; mode="open"; }
-        bool permitted=state=="winter_close" || (mode=="open" && state=="selectable") || (mode=="start" && state=="ready") ||
-                       (mode=="pause" && state=="timing");
-        if(!permitted) {
-            if (state!="obstructed" && mode!="inspect" && !(mode=="open" && state=="ready")){
-                Report.Clear(); Report.Add("needs_attention");
-            }
-            return;
-        }
+    // Pause has no known URI. Only a stable control on the verified game may be clicked.
+    static Point PausePoint() {
+        var data=Read();
+        if(dimmed || !GameHeader(data) || HasLabel(data,"开启时长",true) ||
+           HasLabel(data,"开始加速",false))return Point.Empty;
+        return clockPoint;
+    }
+    static string Pause() {
+        if(!GetClientRect(win,out bounds))return "window_unavailable";
+        var first=PausePoint();
+        if(first.IsEmpty)return dimmed ? "obstructed" : "needs_attention";
         Thread.Sleep(200);
-        if (Decide(Read(),out second)!=state || first!=second || !Idle() || InputTime()!=lastInput) {
-            Report.Clear(); Report.Add("unsafe_or_changed"); return;
-        }
+        if(PausePoint()!=first || !Idle() || InputTime()!=lastInput)return "unsafe_or_changed";
         int pid;
         Rectangle current;
         GetWindowThreadProcessId(win,out pid);
@@ -382,38 +297,16 @@ public class CollectorLeiGod {
         if(matches.Count!=1 || matches[0]!=win || pid!=owner || IsIconic(win) || !IsWindowVisible(win) || !GetClientRect(win,out current) ||
            bounds!=current) throw new InvalidOperationException();
         if(InputTime()!=lastInput)throw new InvalidOperationException();
-        var pos=(IntPtr)((second.Y<<16)|second.X);
+        var pos=(IntPtr)((first.Y<<16)|first.X);
         if(!PostMessage(win,512,IntPtr.Zero,pos) || !PostMessage(win,513,(IntPtr)1,pos) ||
            !PostMessage(win,514,IntPtr.Zero,pos))throw new InvalidOperationException();
         Thread.Sleep(1350);
-        if(state=="winter_close"){
-            dismissed=true;
-            Report.Clear();
-            InspectOnce();
-            return;
+        for(int i=0;i<4;i++) {
+            var after=Read();
+            if(!dimmed && clockPoint.IsEmpty && HasLabel(after,"开启时长",true))return "pause_verified";
+            Thread.Sleep(400);
         }
-        if (mode=="open") {
-            Report.Clear(); Report.Add(Decide(Read(),out second));
-            if (request[0]=="start" && (Report[0]=="ready" || Report[0]=="timing")) {
-                Report.Clear(); InspectOnce();
-            }
-            return;
-        }
-        Report.Add("clicked");
-        if(mode=="start"){
-            // Check before restoring a minimized window. Never click again.
-            Thread.Sleep(1200);
-            if(TimerAdvanced())Report.Add("timer_verified");
-        }
-        if (mode=="pause") {
-            for (int i=0;i<4;i++) {
-                var after=Read();
-                if (!dimmed && Find(after,"开启时长","clock")!=null && clockPoint.IsEmpty) {
-                    Report.Add("pause_verified");break;
-                }
-                Thread.Sleep(400);
-            }
-        }
+        return "unconfirmed";
     }
 
     // A read-only query can inspect an elevated client's identity and start time
@@ -452,13 +345,11 @@ public class CollectorLeiGod {
         }, IntPtr.Zero);
         foreach(int pid in ids) using(var p=Process.GetProcessById(pid)){
             if(p.SessionId!=Process.GetCurrentProcess().SessionId)throw new InvalidOperationException();
-            if(request[0]=="inspect") VerifiedStart(pid,client);
-            else if(!String.Equals(p.MainModule.FileName,client,StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException();
+            VerifiedStart(pid,client);
         }
         return targets;
     }
-    public static string Run(string file, int[] processes, string[] args) {
+    public static string Run(string file, int[] processes, string action, string value) {
         bool restore=false;
         var fg=GetForegroundWindow();
         Thread guard=null;
@@ -474,24 +365,27 @@ public class CollectorLeiGod {
             guard=new Thread(()=>Guard(Path.GetDirectoryName(file)));
             guard.IsBackground=true;
             guard.Start();
-            if(args[0]=="launch"){
-                if(!Idle() || InputTime()!=lastInput)return "unsafe_or_changed";
-                var info=new ProcessStartInfo(file) {UseShellExecute=false, WorkingDirectory=Path.GetDirectoryName(file),
-                    WindowStyle=ProcessWindowStyle.Minimized, CreateNoWindow=true};
-                using(var process=Process.Start(info)) { Thread.Sleep(5000); }
-                return "client_starting";
-            }
             ids=processes;
             client=file;
-            request=args;
+            if(action=="open" || action=="start"){
+                foreach(int pid in ids) VerifiedStart(pid,file);
+                if(!Idle() || InputTime()!=lastInput)return "unsafe_or_changed";
+                // A single URI argument to the pinned executable. Never run a registry command.
+                var info=new ProcessStartInfo(file,"leigod://open/jump?path="+value) {
+                    WorkingDirectory=Path.GetDirectoryName(file), UseShellExecute=true,
+                    WindowStyle=ProcessWindowStyle.Hidden };
+                using(var process=Process.Start(info)) { Thread.Sleep(ids.Length==0 ? 1800 : 400); }
+                return "sent";
+            }
+            if(action!="pause" || String.IsNullOrEmpty(value))return "unsupported";
+            titles=new[]{value};
             var targets=Targets();
             if (targets.Count!=1)return "obstructed";
             win=targets[0];
             GetWindowThreadProcessId(win,out owner);
             restore=IsIconic(win);
             if (restore) {ShowWindowAsync(win,4);Thread.Sleep(900);}
-            InspectOnce();
-            return Report.Count>0 ? Report.Last() : "unsupported";
+            return Pause();
         } catch(Exception) {return "unconfirmed";}
         finally {
             if (restore) {
