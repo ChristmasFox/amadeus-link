@@ -62,9 +62,6 @@ fn state(dir: &Path, mode: &Mode, local: &mut Option<Sampler>) -> Value {
         {
             data["report"] = sample;
         }
-        if super::app::fresh(&dir.join("last-status")) {
-            data["health"] = json!(fs::read_to_string(dir.join("last-status")).unwrap_or_default());
-        }
     }
     data
 }

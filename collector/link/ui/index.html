@@ -47,11 +47,19 @@
 <section id="settings" hidden>
 <h2>设备与更新</h2><div class="card">
 <div class="row"><span data-icon="pc"></span><span id="machine"></span><button data-action="unbind">解除绑定</button></div>
-<label><span data-icon="sync"></span>自动检查更新<input type="checkbox" role="switch" data-flag="updates" aria-label="自动检查更新"></label>
+<label><span data-icon="sync"></span><span>自动检查更新<small id="updateState"></small></span><input type="checkbox" role="switch" data-flag="updates" aria-label="自动检查更新"></label>
 <div class="row"><span data-icon="gear"></span>温度与帧率权限<button data-action="access">配置权限</button></div></div>
-<h2>采集与上报</h2><div class="card info"><div id="health"></div>
-<p>延迟从发出 HTTPS 上报请求到收到有效回执为止。成功率按最近最多 20 次上报计算，重启后台后重新统计。</p><span id="counts"></span></div>
-<p id="version"></p>
+<h2>采集与上报</h2>
+<div class="card diagnostics">
+<div class="delivery"><strong><i id="reportDot"></i><span id="reportStatus"></span></strong><small id="lastAck"></small></div>
+<div class="receipt"><span id="counts"></span><span id="timing"></span></div>
+<div class="sensors">
+<div>帧率采集<small id="fps"></small></div>
+<div>CPU 温度<small id="cpu"></small></div>
+<div>GPU 温度<small id="gpu"></small></div>
+</div>
+</div>
+<div class="about"><small id="version"></small><details><summary>统计说明</summary><p>延迟从发出上报请求算到收到有效回执。成功率只看最近 20 次上报，样本不足时按实际次数计算。重启后台后重新统计。</p></details></div>
 </section>
 </main>
 <footer><i id="bindDot"></i><span id="binding">正在读取</span><small id="note" role="status"></small><button data-action="update" id="update">检查更新</button></footer>

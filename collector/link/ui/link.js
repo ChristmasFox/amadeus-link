@@ -65,7 +65,19 @@ function refreshAge(){
   metric('fail',r.failed,'次');
   $('fail').style.color=r.failed?'var(--red)':'';
   $('total').textContent=r.total?'累计成功 '+r.accepted+' / '+r.total:'本次运行';
-  $('counts').textContent=samples.length?'最近 '+samples.length+' 次上报，成功 '+valid.length+' 次。':'暂无上报记录。';
+  $('reportStatus').textContent=$('connection').textContent;
+  $('reportDot').className=$('signal').className;
+  $('lastAck').textContent=preview?'仅本机可见':$('last').textContent;
+  $('counts').textContent=samples.length?'近 '+samples.length+' 次上报  ·  '+valid.length+' 次成功  ·  '+(samples.length-valid.length)+' 次失败':'暂无上报记录';
+  $('timing').textContent=fresh?'延迟 '+samples.at(-1)+' ms':'';
+  const health=Date.now()-r.at<15000?r.health:null;
+  $('updateState').textContent=preview?'本地检测模式':model.updates?(health?.update||'等待检查'):'已关闭';
+  for(const key of ['fps','cpu','gpu']){
+    const status=health?.[key];
+    const el=$(key);
+    el.textContent=status||(preview?'请运行本机检测':r.at?'暂无最新读数':'等待读取');
+    el.className=status==='正常'?'normal':status&&!['未检测到游戏','等待帧数据','游戏未确认在前台'].includes(status)?'attention':'';
+  }
   if(sampleTime!==r.at){charts(samples);sampleTime=r.at;}
   all('.perf b').forEach((el,i)=>{
     const val=r.perf?.[i];
@@ -81,7 +93,7 @@ function paint(data){
   $('binding').textContent=preview?'本地检测':data.mode==='bound'?'已绑定':'绑定待确认';
   $('bindDot').className=data.mode==='bound'?'ok':'';
   $('version').textContent='Amadeus Link　'+data.version;
-  $('health').textContent=data.health||'暂未收到采集状态';
+
   $('update').textContent=preview?'本机检测':'检查更新';
   $('update').dataset.action=preview?'diagnose':'update';
   for(const el of all('[data-flag]')){
@@ -136,7 +148,7 @@ async function tick(){
   await run('read');
   if((page==='home'||page==='games')&&Date.now()-serviceTime>60000)await run(page==='games'?'services':'summary');
 }
-tab('home');tick();
+tab(location.hash==='#settings'?'settings':'home');tick();
 setInterval(tick,3000);
 setInterval(()=>{if(!document.hidden&&model.mode)refreshAge()},1000);
 document.addEventListener('visibilitychange',tick);
