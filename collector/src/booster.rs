@@ -1,0 +1,243 @@
+//! Signed, locally installed LeiGod only. The desktop helper never receives shell
+//! arguments from chat. Nothing from its log, screenshots or OCR leaves this PC.
+
+// The helper returns a numeric exit status only. A cold-started Electron
+// client can outlive the worker and would keep a redirected pipe open.
+const RESULTS: &[&str] = &[
+    "client_not_running",
+    "client_starting",
+    "client_running",
+    "accelerated",
+    "other_game",
+    "not_accelerated",
+    "paused",
+    "game_running",
+    "ready",
+    "no_matching_title",
+    "target_not_confirmed",
+    "locked",
+    "unsafe_or_changed",
+    "needs_attention",
+    "obstructed",
+    "unsupported",
+    "not_installed",
+];
+
+fn mode(action: &str, app_id: u32) -> Option<&'static str> {
+    match action {
+        "boost_open" => Some("open"),
+        "boost_status" => Some("status"),
+        "boost_pause" => Some("pause"),
+        "boost_start" if app_id > 0 => Some("start"),
+        _ => None,
+    }
+}
+
+fn report(mode: &str, out: &[u8]) -> (String, String) {
+    let code = std::str::from_utf8(out).unwrap_or_default().trim();
+    let detail = match code {
+        "client_not_running" => "雷神未运行",
+        "client_starting" => "正在启动雷神，尚未确认登录或加速",
+        "client_running" => "雷神进程已运行",
+        "accelerated" => "本次雷神会话记录已加速，时长可能持续消耗",
+        "other_game" => "当前正在加速其他游戏",
+        "not_accelerated" => "未在加速，计时状态需单独核实",
+        "paused" if mode == "pause" => "雷神界面已恢复开启时长，日志确认停止加速",
+        "game_running" => "仍有游戏正在运行",
+        "ready" if mode == "open" => "目标游戏详情已就绪",
+        "no_matching_title" => "雷神目录未匹配该游戏",
+        "target_not_confirmed" => "未确认当前加速目标，未暂停",
+        "locked" => "桌面不可用",
+        "unsafe_or_changed" | "needs_attention" | "obstructed" => {
+            "请在本机检查雷神窗口、登录和计时状态"
+        }
+        "unsupported" => "当前雷神安装或版本不受支持",
+        "not_installed" => "未确认 Steam 已安装该游戏",
+        _ => {
+            return (
+                "unconfirmed".into(),
+                "未确认结果，请本人检查雷神计时，勿自动重复操作".into(),
+            );
+        }
+    };
+    (code.into(), detail.into())
+}
+
+#[cfg(windows)]
+fn installed_exe() -> Option<std::path::PathBuf> {
+    use std::path::Path;
+    use winreg::{RegKey, enums::*};
+    let handler: String = RegKey::predef(HKEY_CLASSES_ROOT)
+        .open_subkey(r"leigod\shell\open\command")
+        .ok()?
+        .get_value("")
+        .ok()?;
+    let cmd = handler.trim();
+    let path = if let Some(rest) = cmd.strip_prefix('"') {
+        rest.split_once('"')?.0
+    } else {
+        cmd.split_whitespace().next()?
+    };
+    let candidate = Path::new(path);
+    if !candidate.is_absolute()
+        || path.as_bytes().get(1) != Some(&b':')
+        || !candidate
+            .file_name()?
+            .to_str()?
+            .eq_ignore_ascii_case("leigod.exe")
+        || !candidate.is_file()
+    {
+        return None;
+    }
+    let exe = candidate.canonicalize().ok()?;
+    if !exe
+        .file_name()?
+        .to_str()?
+        .eq_ignore_ascii_case("leigod.exe")
+    {
+        return None;
+    }
+    for view in [KEY_WOW64_32KEY, KEY_WOW64_64KEY] {
+        let Ok(list) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            KEY_READ | view,
+        ) else {
+            continue;
+        };
+        for name in list.enum_keys().flatten() {
+            let Ok(entry) = list.open_subkey(name) else {
+                continue;
+            };
+            let field = |k: &str| entry.get_value::<String, _>(k).unwrap_or_default();
+            if field("DisplayName") != "雷神加速器" {
+                continue;
+            }
+            let location = field("InstallLocation");
+            let root = Path::new(location.trim_matches('"'));
+            let icon = field("DisplayIcon");
+            let icon_path = icon.rsplit_once(',').map_or(icon.as_str(), |(p, _)| p);
+            let icon_path = Path::new(icon_path.trim().trim_matches('"'));
+            let verified = if location.is_empty() {
+                icon_path.is_absolute() && icon_path.canonicalize().is_ok_and(|p| p == exe)
+            } else {
+                root.is_absolute()
+                    && root.file_name().is_some()
+                    && root.canonicalize().is_ok_and(|p| exe.starts_with(p))
+            };
+            if verified && candidate.canonicalize().ok()? == exe {
+                // The path consumed by Get-Process does not have a verbatim prefix.
+                return Some(candidate.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn invoke(mode: &str, app_id: u32, exe: &std::path::Path) -> Option<Vec<u8>> {
+    use std::{
+        io::Write,
+        os::windows::process::CommandExt,
+        path::PathBuf,
+        process::{Command, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+    use windows_sys::Win32::System::{
+        SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW,
+    };
+    let mut buf = [0u16; 512];
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len == 0 || len >= buf.len() {
+        return None;
+    }
+    let dir = PathBuf::from(String::from_utf16(&buf[..len]).ok()?);
+    let shell = dir.join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let mut child = Command::new(shell)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Mta",
+            "-Command",
+            include_str!("booster/control.ps1"),
+        ])
+        .current_dir(&dir)
+        .env("AMADEUS_BOOST_EXE", exe)
+        .env("AMADEUS_BOOST_APP", app_id.to_string())
+        .env("AMADEUS_BOOST_MODE", mode)
+        .env("AMADEUS_BOOST_RESULTS", RESULTS.join(","))
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    thread::spawn(move || {
+        let _ = stdin.write_all(include_bytes!("booster/Window.cs"));
+    });
+    let deadline = Instant::now() + Duration::from_secs(32);
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let index = usize::try_from(status.code()?.checked_sub(100)?).ok()?;
+                return Some(RESULTS.get(index)?.as_bytes().to_vec());
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(100)),
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+#[cfg(windows)]
+pub fn execute(action: &str, app_id: u32) -> (String, String) {
+    let Some(mode) = mode(action, app_id) else {
+        return ("declined".into(), String::new());
+    };
+    if app_id > 0 && !crate::games::installed(app_id) {
+        return report(mode, b"not_installed");
+    }
+    let Some(exe) = installed_exe() else {
+        return report(mode, b"unsupported");
+    };
+    report(mode, &invoke(mode, app_id, &exe).unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_fixed_operations_and_explicit_start_target() {
+        assert_eq!(mode("boost_start", 0), None);
+        assert_eq!(mode("boost_start", 578080), Some("start"));
+        assert_eq!(mode("boost_open", 0), Some("open"));
+        assert_eq!(mode("boost_status", 0), Some("status"));
+        assert_eq!(mode("boost_pause", 0), Some("pause"));
+        assert_eq!(mode("boost_start;exit", 578080), None);
+    }
+    #[test]
+    fn never_echo_helper_errors_or_claim_a_click_succeeded() {
+        for value in [
+            "client private log",
+            "clicked",
+            "pause_verified",
+            "paused",
+            "ready",
+            "",
+        ] {
+            assert_eq!(report("start", value.as_bytes()).0, "unconfirmed");
+        }
+        for code in RESULTS {
+            assert!(
+                ["start", "pause", "open"]
+                    .iter()
+                    .any(|m| report(m, code.as_bytes()).0 == *code)
+            );
+        }
+        assert_eq!(report("pause", b"paused").0, "paused");
+        assert_eq!(report("open", b"ready").0, "ready");
+    }
+}
