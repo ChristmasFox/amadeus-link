@@ -195,8 +195,10 @@ function Run {
         if (!$clients.Count) {return 'client_starting'}
     }
     if ($mode -eq 'open' -and !$app) {return 'client_running'}
+    $labels = @(foreach ($names in $games.Values) {foreach ($name in $names) {if ($name) {$name}}})
     $before = Current
     if ($mode -eq 'status') {
+        if ($app -and $before.state -eq 'unknown') {return [CollectorLeiGod]::ConfirmTimer($exe,$clients.Id,$labels)}
         if ($before.state -eq 'unknown') {return 'no_session_evidence'}
         return $before.state
     }
@@ -205,11 +207,14 @@ function Run {
         $labels = @($before.title)
     } else {
         if ($before.state -notin 'not_accelerated','unknown') {return $before.state}
-        $labels = @(foreach ($names in $games.Values) {foreach ($name in $names) {if ($name) {$name}}})
         if (!$labels.Count) {return 'no_matching_title'}
     }
     $result = [CollectorLeiGod]::Run($exe,$clients.Id,(@($mode)+$labels))
-    if ($result -notin 'clicked','pause_verified') {return $result}
+    if ($result -eq 'timer_verified') {
+        $verified = Current
+        if ($verified.state -in 'unknown','accelerated') {return 'accelerated'}
+    }
+    if ($result -notin 'clicked','pause_verified','timer_verified') {return $result}
     for ($i=0;$i -lt 20;$i++) {
         $alive = @(Clients)
         # Renderer churn does not invalidate evidence from the original live process.
@@ -217,6 +222,8 @@ function Run {
         if (!$clients.Count) {return 'unconfirmed'}
         $after = Current
         if ($mode -eq 'start' -and $after.state -eq 'accelerated') {return 'accelerated'}
+        if ($mode -eq 'start' -and $i -eq 6 -and $after.state -eq 'unknown' -and
+            [CollectorLeiGod]::ConfirmTimer($exe,$clients.Id,$labels) -eq 'accelerated') {return 'accelerated'}
         if ($mode -eq 'pause' -and $result -eq 'pause_verified' -and $after.state -eq 'not_accelerated') {return 'paused'}
         Start-Sleep -Milliseconds 400
     }

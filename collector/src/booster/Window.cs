@@ -244,12 +244,73 @@ public class CollectorLeiGod {
         hit=Center(start);
         return "ready";
     }
+    // The game-specific elapsed timer counts up. The account balance in the
+    // title bar counts down even without the requested game being accelerated.
+    static int ElapsedSeconds(string text) {
+        string value=Normalize(text).Replace('：',':');
+        if(value.Length!=8 || value[2]!=':' || value[5]!=':')return -1;
+        for(int i=0;i<8;i++)if(i!=2 && i!=5 && (value[i]<'0' || value[i]>'9'))return -1;
+        if(value[3]>'5' || value[6]>'5')return -1;
+        return int.Parse(value.Substring(0,2))*3600 + int.Parse(value.Substring(3,2))*60 + int.Parse(value.Substring(6));
+    }
+    static bool Advanced(int first,int second,double elapsed) {
+        return first>=0 && second>first && elapsed>=1 && elapsed<8 && Math.Abs(second-first-elapsed)<1.5;
+    }
+    static int TimerSample() {
+        Rectangle current;
+        if(!GetClientRect(win,out current) || current!=bounds || IsIconic(win) || !IsWindowVisible(win))return -1;
+        var data=Read();
+        Point ignore;
+        if(Decide(data,out ignore)!="timing")return -1;
+        int found=-1;
+        foreach(var line in data.Lines) {
+            var p=Center(line);
+            if(p.X<bounds.Width*.22 || p.X>bounds.Width*.38 ||
+               p.Y<bounds.Height*.46 || p.Y>bounds.Height*.62)continue;
+            int seconds=ElapsedSeconds(line.Text);
+            if(seconds<0)continue;
+            if(found>=0)return -1;
+            found=seconds;
+        }
+        return found;
+    }
+    static bool TimerAdvanced() {
+        try {
+            var elapsed=Stopwatch.StartNew();
+            int first=TimerSample();
+            if(first<0)return false;
+            Thread.Sleep(1350);
+            double interval=elapsed.Elapsed.TotalSeconds;
+            int second=TimerSample();
+            var matches=Targets();
+            return matches.Count==1 && matches[0]==win && Advanced(first,second,interval);
+        } catch(Exception) {return false;}
+    }
+    // Read-only: no activation, restore, input or changes to the selected game.
+    public static string ConfirmTimer(string file, int[] processes, string[] names) {
+        try {
+            if(names.Length==0 || Process.GetCurrentProcess().SessionId!=WTSGetActiveConsoleSessionId())return "no_session_evidence";
+            SetProcessDPIAware();
+            ids=processes;
+            client=file;
+            request=new[]{"inspect"}.Concat(names).ToArray();
+            var targets=Targets();
+            if(targets.Count!=1)return "window_unavailable";
+            win=targets[0];
+            GetWindowThreadProcessId(win,out owner);
+            if(!ids.Contains(owner) || !GetClientRect(win,out bounds) || IsIconic(win))return "window_unavailable";
+            return TimerAdvanced() ? "accelerated" : "no_session_evidence";
+        } catch(Exception) {return "status_unavailable";}
+    }
     static void InspectOnce() {
 
         string mode=request[0];
         Point first,second;
         if(!GetClientRect(win,out bounds))return;
         string state=Decide(Read(),out first);
+        if(mode=="start" && state=="timing" && TimerAdvanced()){
+            Report.Add("accelerated"); return;
+        }
         Report.Add(state);
         // Select a matching favorite first. Only the second inspection may start billing.
         if(mode=="start" && state=="selectable" && !selected) { selected=true; mode="open"; }
@@ -287,12 +348,17 @@ public class CollectorLeiGod {
         }
         if (mode=="open") {
             Report.Clear(); Report.Add(Decide(Read(),out second));
-            if (request[0]=="start" && Report[0]=="ready") {
+            if (request[0]=="start" && (Report[0]=="ready" || Report[0]=="timing")) {
                 Report.Clear(); InspectOnce();
             }
             return;
         }
         Report.Add("clicked");
+        if(mode=="start"){
+            // Check before restoring a minimized window. Never click again.
+            Thread.Sleep(1200);
+            if(TimerAdvanced())Report.Add("timer_verified");
+        }
         if (mode=="pause") {
             for (int i=0;i<4;i++) {
                 var after=Read();
@@ -339,8 +405,9 @@ public class CollectorLeiGod {
             return true;
         }, IntPtr.Zero);
         foreach(int pid in ids) using(var p=Process.GetProcessById(pid)){
-            if(p.SessionId!=Process.GetCurrentProcess().SessionId ||
-               !String.Equals(p.MainModule.FileName,client,StringComparison.OrdinalIgnoreCase))
+            if(p.SessionId!=Process.GetCurrentProcess().SessionId)throw new InvalidOperationException();
+            if(request[0]=="inspect") VerifiedStart(pid,client);
+            else if(!String.Equals(p.MainModule.FileName,client,StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException();
         }
         return targets;

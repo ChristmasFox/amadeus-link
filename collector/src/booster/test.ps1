@@ -77,6 +77,18 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
     }
     $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Window.cs'))
     LoadWindow
+    $flags = [Reflection.BindingFlags]'NonPublic,Static'
+    $time = [CollectorLeiGod].GetMethod('ElapsedSeconds',$flags)
+    $advance = [CollectorLeiGod].GetMethod('Advanced',$flags)
+    $colon = [char]0xff1a
+    if ($time.Invoke($null,@("00 $colon 28 $colon 02")) -ne 1682) {throw 'ocr timer'}
+    foreach ($bad in @('00:60:20','00:00:60','00:1O:11','12:30','999:40:30')) {
+        if ($time.Invoke($null,@($bad)) -ne -1) {throw 'invalid timer'}
+    }
+    if (!$advance.Invoke($null,@(59,61,1.7))) {throw 'minute rollover'}
+    foreach ($bad in @(57,59,66)) {
+        if ($advance.Invoke($null,@(59,$bad,1.7))) {throw 'not a live game timer'}
+    }
     $detect = [CollectorLeiGod].GetMethod('WinterClose',[Reflection.BindingFlags]'NonPublic,Static')
     $image = [Drawing.Bitmap]::new(1500,938)
     $graphics = [Drawing.Graphics]::FromImage($image)
