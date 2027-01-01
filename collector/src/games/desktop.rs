@@ -233,7 +233,7 @@ fn owner(hwnd: HWND) -> Option<u32> {
             .then_some(pid)
     }
 }
-fn close(cat: &Catalog, entry: &Entry, start: Instant) -> Result<&'static str, &'static str> {
+fn close(cat: &Catalog, entry: &Entry) -> Result<&'static str, &'static str> {
     if !running(&cat.reg, entry.game.id) {
         return Err("not_running");
     }
@@ -255,7 +255,9 @@ fn close(cat: &Catalog, entry: &Entry, start: Instant) -> Result<&'static str, &
     if matches.next().is_some() {
         return Err("ambiguous");
     }
-    ready(cat, start)?;
+    if !desktop() {
+        return Err("locked");
+    }
     if !running(&cat.reg, entry.game.id)
         || image(pid) != Some(path)
         || owner(hwnd) != Some(pid)
@@ -324,10 +326,10 @@ fn submit(
     start: Instant,
 ) -> Result<&'static str, &'static str> {
     let entry = single(cat, id)?;
-    ready(cat, start)?;
     if action == "close" {
-        return close(cat, entry, start);
+        return close(cat, entry);
     }
+    ready(cat, start)?;
     let mut cmd = Command::new(cat.root.join("steam.exe"));
     cmd.current_dir(&cat.root)
         .creation_flags(CREATE_NO_WINDOW)
@@ -366,8 +368,13 @@ pub fn execute(action: &str, app_id: u32) -> (String, String) {
     let Some(cat) = catalog() else {
         return ("steam_unavailable".into(), String::new());
     };
-    if action == "library" && app_id == 0 {
-        return listing(cat.games.iter().map(|e| &e.game));
+    if action == "library" {
+        return listing(
+            cat.games
+                .iter()
+                .filter(|e| app_id == 0 || e.game.id == app_id)
+                .map(|e| &e.game),
+        );
     }
     let status = submit(&cat, action, app_id, start).unwrap_or_else(|e| e);
     (status.into(), String::new())

@@ -178,8 +178,8 @@ def shutdown_request(db, policy, body, now):
     if op == "receipt":
         return reply("unknown")
     ready = db.execute("""SELECT 1 FROM devices JOIN shutdown_ready USING(device)
-                          WHERE device=? AND person=? AND code IS NULL AND last_seen BETWEEN ? AND ?""",
-                       (device, policy["person"], now-15, now)).fetchone()
+                          WHERE device=? AND person=? AND code IS NULL""",
+                       (device, policy["person"])).fetchone()
     if not ready:
         return reply("no_shutdown")
     if control_busy(db, device, now):
@@ -220,7 +220,7 @@ def control_request(db, row, body, now):
     uid, action, app = body["id"], body["action"], body["appId"]
     if (action not in ACTIONS or type(app) is not int or not 0 <= app < 10_000_000
             or (action in ("launch", "close", "update", "boost_start") and not app)
-            or (action in ("shutdown", "library", "steam_status") and app)):
+            or (action in ("shutdown", "steam_status") and app)):
         raise Failure()
     if not row or row["code"] is not None:
         return {"status": "unbound"}
@@ -231,8 +231,8 @@ def control_request(db, row, body, now):
         state = job["state"]
         if state == "queued" and job["expires"] <= now:
             state = "expired"
-        if state == "delivered" and job["expires"] + 60 < now:
-            state = "unknown"
+        if state in ("delivered", "received") and job["expires"] + 45 <= now:
+            state = "delivery_unconfirmed" if state == "delivered" else "result_unconfirmed"
         reply = {"status": state}
         if job["detail"]:
             reply["detail"] = job["detail"]
@@ -241,10 +241,9 @@ def control_request(db, row, body, now):
         return {"status": "unknown"}
     if db.execute("SELECT 1 FROM control_ids WHERE id=?", (uid,)).fetchone():
         return {"status": "rejected"}
-    if not db.execute("SELECT 1 FROM control_ready WHERE device=? AND last_seen BETWEEN ? AND ?",
-                      (device, now-15, now)).fetchone():
+    if not db.execute("SELECT 1 FROM control_ready WHERE device=?", (device,)).fetchone():
         return {"status": "unavailable"}
-    if not supports_action(db, device, action):
+    if not supports_action(db, device, action, app):
         return {"status": "upgrade_required"}
     if control_busy(db, device, now):
         return {"status": "busy"}
@@ -254,20 +253,21 @@ def control_request(db, row, body, now):
     return {"status": "queued"}
 
 
-def supports_action(db, device, action):
-    if action not in ("boost_exit", "steam_status"):
+def supports_action(db, device, action, app):
+    targeted = action == "library" and app
+    if not targeted and action not in ("boost_exit", "steam_status"):
         return True
     row = db.execute("SELECT version FROM collector_versions WHERE device=?", (device,)).fetchone()
-    return bool(row and tuple(map(int, row[0].split("."))) >= (0, 5, 0))
+    return bool(row and tuple(map(int, row[0].split("."))) >= (0, 5, 3 if targeted else 0))
 
 
 def control_busy(db, device, now):
     # Only outstanding deliveries and receipts occupy the device.
     return db.execute("""SELECT 1 FROM control_jobs WHERE device=? AND (
-                (state='queued' AND expires>?) OR (state='delivered' AND expires>=?))
+                (state='queued' AND expires>?) OR (state IN ('delivered','received') AND expires>?))
             UNION ALL SELECT 1 FROM shutdown_jobs WHERE device=? AND (
                 (state='queued' AND expires>?) OR (state='delivered' AND expires>=?)) LIMIT 1""",
-            (device, now, now-60, device, now, now-10)).fetchone()
+            (device, now, now-45, device, now, now-10)).fetchone()
 
 
 def control_push(db, device, nonce, now, result):
@@ -281,7 +281,7 @@ def control_push(db, device, nonce, now, result):
     job = db.execute("SELECT * FROM control_jobs WHERE device=? AND state='queued' AND expires>?",
                      (device, now)).fetchone()
     if job and "shutdown" not in result:
-        if not supports_action(db, device, job["action"]):
+        if not supports_action(db, device, job["action"], job["app"]):
             db.execute("UPDATE control_jobs SET state='upgrade_required' WHERE id=?", (job["id"],))
             return result
         db.execute("UPDATE control_jobs SET state='delivered' WHERE id=?", (job["id"],))
@@ -298,12 +298,12 @@ def control_result(db, device, body, now):
             or not detail.replace("\n", "").isprintable() or len(detail.encode()) > 3000):
         raise Failure()
     if not db.execute("""UPDATE control_jobs SET state=?,detail=? WHERE device=? AND id=?
-                          AND state='delivered' AND expires>=?""",
-                      (result, detail, device, body["controlId"], now-60)).rowcount:
+                          AND state IN ('delivered','received') AND expires>?""",
+                      (result, detail, device, body["controlId"], now-45)).rowcount:
+        if db.execute("SELECT 1 FROM control_jobs WHERE device=? AND id=? AND state=? AND detail=?",
+                      (device, body["controlId"], result, detail)).fetchone():
+            return {"state": "bound"}
         raise Failure(409, "stale")
-    # A verified receipt is fresh evidence after a long foreground task.
-    # Never re-enable a device whose latest push omitted the capability.
-    db.execute("UPDATE control_ready SET last_seen=? WHERE device=?", (now, device))
     return {"state": "bound"}
 
 
@@ -386,19 +386,8 @@ class Store:
     def public(self, db, path, body, device, now):
         row = db.execute("SELECT * FROM devices WHERE device=?", (device,)).fetchone()
         if path == "/v1/push":
-            if set(body) - {"metrics", "history", "collectorVersion", "fpsDiagnostic", "shutdownNonce", "controlNonce"} or "metrics" not in body or type(body.get("history", False)) is not bool:
-                raise Failure()
             if not row or row["code"] is not None:
                 raise Failure(409, "not_bound")
-            if row["reported"] == now:
-                raise Failure(429, "rate_limit")
-            metrics = metrics_json(body["metrics"], self.games, self.steam)
-            if "fpsDiagnostic" in body:
-                db.execute("""INSERT INTO fps_diagnostics VALUES(?,?)
-                              ON CONFLICT(device) DO UPDATE SET diagnostic=excluded.diagnostic""",
-                           (device, fps_diagnostic(body["fpsDiagnostic"])))
-            else:
-                db.execute("DELETE FROM fps_diagnostics WHERE device=?", (device,))
             if "collectorVersion" in body:
                 version = body["collectorVersion"]
                 if not isinstance(version, str) or not re.fullmatch(
@@ -409,6 +398,22 @@ class Store:
                            (device, version, now))
             else:
                 db.execute("DELETE FROM collector_versions WHERE device=?", (device,))
+            if set(body) == {"collectorVersion", "controlNonce"}:
+                nonce = body["controlNonce"]
+                result = power_push(db, power_policy(self.policy), row, nonce, now)
+                return control_push(db, device, nonce, now, result)
+            if (set(body) - {"metrics", "history", "collectorVersion", "fpsDiagnostic", "shutdownNonce", "controlNonce", "telemetryOnly"}
+                    or "metrics" not in body or type(body.get("history", False)) is not bool):
+                raise Failure()
+            if row["reported"] == now:
+                raise Failure(429, "rate_limit")
+            metrics = metrics_json(body["metrics"], self.games, self.steam)
+            if "fpsDiagnostic" in body:
+                db.execute("""INSERT INTO fps_diagnostics VALUES(?,?)
+                              ON CONFLICT(device) DO UPDATE SET diagnostic=excluded.diagnostic""",
+                           (device, fps_diagnostic(body["fpsDiagnostic"])))
+            else:
+                db.execute("DELETE FROM fps_diagnostics WHERE device=?", (device,))
             db.execute("UPDATE devices SET metrics=?, reported=? WHERE device=?", (metrics, now, device))
             if body.get("history") is True:
                 db.execute("INSERT INTO aliases VALUES(?,?) ON CONFLICT(device) DO NOTHING",
@@ -423,6 +428,8 @@ class Store:
                            (alias, now, json.dumps(history_values)))
                 # Bound disk usage during an extended database outage.
                 db.execute("DELETE FROM outbox.samples WHERE seq <= last_insert_rowid() - 50000")
+            if body.get("telemetryOnly") is True:
+                return {"state": "bound"}
             result = power_push(db, power_policy(self.policy), row, body.get("shutdownNonce"), now)
             return control_push(db, device, body.get("controlNonce"), now, result)
         if path == "/v1/status" and "controlId" in body:
@@ -503,6 +510,10 @@ class Store:
             return {"state": "unbound"}
         result = status(row)
         result.update(metadata)
+        if row:
+            heartbeat = db.execute("SELECT last_seen FROM control_ready WHERE device=?", (row["device"],)).fetchone()
+            if heartbeat:
+                result["controlAgeSeconds"] = max(0, now - heartbeat[0])
         if row and row["metrics"]:
             result.update(metrics=json.loads(row["metrics"]), ageSeconds=max(0, now - row["reported"]))
             for field, key, labels in (("cpu_sensor_status", "cpuReason", CPU_STATUS),

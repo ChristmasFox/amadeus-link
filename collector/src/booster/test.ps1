@@ -38,7 +38,7 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
 
 # Synthetic desktop. No client, process start, network, or foreground window.
 class TestClient {
-    static [string] Run([string]$file, [int[]]$ids, [string]$op, [string]$value) {
+    static [string] Run([string]$file, [int[]]$ids, [string]$op, [string]$value, [uint32]$app) {
         return (FakeSend $op $value)
     }
 }

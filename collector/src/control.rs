@@ -44,7 +44,8 @@ fn parse<'a>(reply: &'a Value, nonce: &str) -> Option<Job<'a>> {
         return None;
     }
     match action {
-        "library" | "steam_status" | "shutdown" if app_id == 0 => (),
+        "library" => (),
+        "steam_status" | "shutdown" if app_id == 0 => (),
         "launch" | "close" | "update" | "boost_start" if app_id != 0 => (),
         "boost_open" | "boost_pause" | "boost_exit" | "boost_status" => (),
         _ => return None,
@@ -186,7 +187,7 @@ mod tests {
             ("boost_exit", 10_000_000),
             ("steam_status", 1),
             ("shutdown", 1),
-            ("library", 1),
+            ("steam_status", 1),
             ("exec", 0),
             ("launch", 10_000_000),
             ("launch", u32::MAX as u64 + 1),

@@ -55,18 +55,14 @@ pub trait Transport {
         metrics: &Metrics,
         history: bool,
         fps: amadeus_collector::diagnostic::Diagnostic,
-        nonce: Option<&str>,
     ) -> Result<Value> {
-        let mut payload = json!({
+        let payload = json!({
+            "telemetryOnly": true,
             "metrics": metrics,
             "history": history,
             "fpsDiagnostic": fps.json(),
             "collectorVersion": env!("AMADEUS_VERSION")
         });
-        if let Some(value) = nonce {
-            payload["shutdownNonce"] = json!(value);
-            payload["controlNonce"] = json!(value);
-        }
         let bytes = self.post("push", &serde_json::to_vec(&payload)?)?;
         if decode(&bytes)? != State::Bound {
             return Err(Error::other("unbound"));
@@ -146,7 +142,7 @@ mod tests {
             if accept {
                 flow.push((
                     "push",
-                    json!({"metrics":{"cpu_busy_percent":20.0},"history":true,"fpsDiagnostic":{"status":"idle"},"collectorVersion":env!("AMADEUS_VERSION")}),
+                    json!({"telemetryOnly":true,"metrics":{"cpu_busy_percent":20.0},"history":true,"fpsDiagnostic":{"status":"idle"},"collectorVersion":env!("AMADEUS_VERSION")}),
                     bound,
                 ));
             }
@@ -159,7 +155,6 @@ mod tests {
                     &Metrics::from([("cpu_busy_percent", 20.)]),
                     true,
                     amadeus_collector::diagnostic::Diagnostic::new("idle"),
-                    None,
                 )
                 .unwrap();
             }

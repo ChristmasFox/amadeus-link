@@ -168,15 +168,13 @@ class TestCollector(unittest.TestCase):
         self.post(self.control, self.cmd, 404, server=self.public)
         self.post("/v1/push", dict(self.sample, controlNonce="123"), 400)
         for changes in (dict(action="shutdown"), dict(action="shell"), dict(id="x"), dict(appId=True),
-                        dict(action="boost_start", appId=0), dict(action="library"), dict(appId=-1),
+                        dict(action="boost_start", appId=0), dict(action="steam_status"), dict(appId=-1),
                         dict(appId=10000000), dict(target="not-me"), dict(action=[]), dict(op="queue")):
             self.post(self.control, dict(self.cmd, **changes), 400)
         self.post("/v1/push", self.sample)
         self.assertEqual(self.post(self.control, self.cmd)["status"], "queued")
         self.now += 16
         self.assertEqual(self.post(self.control, self.cmd)["status"], "expired")
-        self.assertEqual(self.post(self.control, dict(self.cmd, id=secrets.token_hex(32)))["status"], "unavailable")
-        self.assertNotIn("control", self.post("/v1/push", self.sample))
         next_cmd = dict(self.cmd, id=secrets.token_hex(32))
         self.assertEqual(self.post(self.control, next_cmd)["status"], "queued")
         self.now += 4

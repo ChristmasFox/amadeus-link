@@ -150,16 +150,14 @@ public class CollectorLeiGod {
     }
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
     [DllImport("kernel32.dll")] static extern uint WTSGetActiveConsoleSessionId();
+    static uint targetApp;
     static bool Idle() {
-        if (Process.GetCurrentProcess().SessionId!=WTSGetActiveConsoleSessionId() ||
-            Process.GetProcessesByName("TslGame").Length!=0) return false;
-        using(var apps=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam\Apps")) {
-            if(apps==null)return false;
-            foreach(var id in apps.GetSubKeyNames())using(var app=apps.OpenSubKey(id)){
-                if (app!=null && Convert.ToInt32(app.GetValue("Running",0))!=0) return false;
-            }
+        if (Process.GetCurrentProcess().SessionId!=WTSGetActiveConsoleSessionId()) return false;
+        if (targetApp==0) return true;
+        if (targetApp==578080 && Process.GetProcessesByName("TslGame").Length!=0) return false;
+        using(var app=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam\Apps\"+targetApp)) {
+            return app==null || Convert.ToInt32(app.GetValue("Running",0))==0;
         }
-        return true;
     }
     static string[] titles;
     static string Normalize(string value) {return value.Replace(" ","").Trim();}
@@ -387,7 +385,8 @@ public class CollectorLeiGod {
         }
         return targets;
     }
-    public static string Run(string file, int[] processes, string action, string value) {
+    public static string Run(string file, int[] processes, string action, string value, uint app) {
+        targetApp = action=="open" ? 0 : app;
         bool restore=false;
         var fg=GetForegroundWindow();
         Thread guard=null;
@@ -408,7 +407,7 @@ public class CollectorLeiGod {
             if(action=="open" || action=="start"){
                 foreach(int pid in ids) VerifiedStart(pid,file);
                 if(!Idle() || InputTime()!=lastInput)return "unsafe_or_changed";
-                // A single URI argument to the pinned executable. Never run a registry command.
+                // A single URI argument to the publisher-verified executable. Never run a registry command.
                 var info=new ProcessStartInfo(file,"leigod://open/jump?path="+value) {
                     WorkingDirectory=Path.GetDirectoryName(file), UseShellExecute=true,
                     WindowStyle=ProcessWindowStyle.Hidden };

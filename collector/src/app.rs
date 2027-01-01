@@ -162,13 +162,66 @@ fn background(dir: &Path, path: &Path) -> Result<()> {
     if !path.try_exists()? || !wait(dir, 0) {
         return Ok(());
     }
-    let api = Client::new(&identity::load(path)?)?;
+    let key = identity::load(path)?;
+    let api = Client::new(&key)?;
+    let stopped = std::sync::atomic::AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| controls(dir, &key, &stopped));
+        let result = telemetry(dir, api);
+        stopped.store(true, std::sync::atomic::Ordering::Release);
+        result
+    })
+}
+
+fn controls(dir: &Path, key: &[u8; 32], stopped: &std::sync::atomic::AtomicBool) {
+    let disabled = dir.join("disable-shutdown");
+    let mut delivered = crate::control::Delivered::default();
+    let Ok(api) = Client::new(key) else { return };
+    while wait(dir, 3) && !stopped.load(std::sync::atomic::Ordering::Acquire) {
+        let enabled = || matches!(disabled.try_exists(), Ok(false)) && wait(dir, 0);
+        let nonce = enabled().then(crate::shutdown::nonce).flatten();
+        let payload =
+            serde_json::json!({"collectorVersion":env!("AMADEUS_VERSION"), "controlNonce":nonce});
+        let Ok(bytes) = api.post("push", payload.to_string().as_bytes()) else {
+            continue;
+        };
+        let Some(nonce) = nonce else { continue };
+        let Ok(reply) = serde_json::from_slice(&bytes) else {
+            continue;
+        };
+        let Some(task) = delivered.accept(&reply, &nonce) else {
+            continue;
+        };
+        if reply.get("control").is_some() {
+            let ack = task.receipt("received", "");
+            let key = *key;
+            thread::spawn(move || {
+                if let Ok(client) = Client::new(&key) {
+                    let _ = client.call("status", ack);
+                }
+            });
+        }
+        let (result, detail) = if enabled() {
+            task.execute()
+        } else {
+            ("declined".into(), String::new())
+        };
+        let receipt = task.receipt(&result, &detail);
+        for attempt in 0..3 {
+            if api.call("status", receipt.clone()).is_ok() || attempt == 2 || !wait(dir, 1) {
+                break;
+            }
+        }
+    }
+}
+
+fn telemetry(dir: &Path, api: Client) -> Result<()> {
     crate::update::schedule(dir);
     let mut usage = crate::health::process::Usage::new();
     let mut session = crate::health::Session::default();
     let mut reports = crate::link::Reports::default();
     let mut retry = 5;
-    let mut delivered = crate::control::Delivered::default();
+
     loop {
         match api.status() {
             Ok(State::Bound) => {}
@@ -202,35 +255,13 @@ fn background(dir: &Path, path: &Path) -> Result<()> {
             metrics.insert("cpu_sensor_status", cpu as f64);
             metrics.insert("update_status", update as f64);
             if Instant::now() >= due && metrics.contains_key("cpu_busy_percent") {
-                let disabled = dir.join("disable-shutdown");
-                let nonce = if matches!(disabled.try_exists(), Ok(false)) {
-                    crate::shutdown::nonce()
-                } else {
-                    None
-                };
                 let sent = Instant::now();
-                let upload = api.push(
-                    &metrics,
-                    dir.join("history-v1").is_file(),
-                    fps,
-                    nonce.as_deref(),
-                );
+                let upload = api.push(&metrics, dir.join("history-v1").is_file(), fps);
                 let at = Instant::now();
                 let wall = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis() as u64;
-                if let (Ok(job), Some(nonce)) = (&upload, nonce.as_deref())
-                    && let Some(task) = delivered.accept(job, nonce)
-                {
-                    let (result, detail) =
-                        if matches!(disabled.try_exists(), Ok(false)) && wait(dir, 0) {
-                            task.execute()
-                        } else {
-                            ("declined".to_owned(), String::new())
-                        };
-                    let _ = api.call("status", task.receipt(&result, &detail));
-                }
                 let fps_label = match fps.status {
                     "ok" => "正常",
                     "idle" => "未检测到游戏",

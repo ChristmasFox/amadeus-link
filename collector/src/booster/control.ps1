@@ -9,12 +9,11 @@ $session = (Get-Process -Id $PID).SessionId
 $locks = [Collections.Generic.List[IO.FileStream]]::new()
 $diagnostics = @{}
 
-function Verified($file, $hash) {
+function Verified($file) {
     $locks.Add([IO.File]::Open($file,'Open','Read','Read'))
     $sig = Get-AuthenticodeSignature -LiteralPath $file
     return ($sig.Status -eq 'Valid' -and
-        $sig.SignerCertificate.GetNameInfo(0,0) -eq '雷神（武汉）网络技术有限公司' -and
-        (Get-FileHash -LiteralPath $file).Hash -eq $hash)
+        $sig.SignerCertificate.GetNameInfo(0,0) -eq '雷神（武汉）网络技术有限公司')
 }
 
 function Clients {
@@ -404,7 +403,7 @@ function Issue($action,$value,$target) {
     $original = $clients
     $openingHome = $action -eq 'open' -and $value -ceq 'home'
     $mark = Mark
-    $result = $worker::Run($exe,[int[]]@($clients.Keys),$action,$value)
+    $result = $worker::Run($exe,[int[]]@($clients.Keys),$action,$value,$app)
     if ($action -eq 'pause') {
         if ($result -notin 'pause_sent','pause_verified') {return $result}
     } elseif ($result -ne 'sent') {return $result}
@@ -435,7 +434,7 @@ function Issue($action,$value,$target) {
             }
         }
         Start-Sleep -Milliseconds 350
-    } while ($timer.ElapsedMilliseconds -lt 28000)
+    } while ($timer.ElapsedMilliseconds -lt $(if ($openingHome) {12000} elseif ($action -eq 'start') {28000} else {30000}))
     if ($openingHome) {return 'client_starting'}
     if ($action -eq 'start') {return 'sent'}
     return 'unconfirmed'
@@ -444,7 +443,7 @@ function Issue($action,$value,$target) {
 # Exiting never toggles billing. Re-read the clock in the client even if a
 # previous, separately authorized pause returned a successful receipt.
 function ExitClient {
-    $result = $worker::Run($exe,[int[]]@($clients.Keys),'exit','')
+    $result = $worker::Run($exe,[int[]]@($clients.Keys),'exit','',$app)
     if ($result -ne 'close_sent') {return $result}
     $absent = 0
     do {
@@ -467,7 +466,7 @@ function Run {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $exe = $env:AMADEUS_BOOST_EXE
     $base = [IO.Path]::GetDirectoryName($exe)
-    if (!(Verified $exe 'E1F34E1D7587E7A00DFDD67747EB3ACE8F9CDDBB952966B497FD71B1162C0D8A')) {return 'unsupported'}
+    if (!(Verified $exe)) {return 'unsupported'}
     $worker = LoadWindow
     $clients = Clients
     $profileDir = [IO.Path]::Combine($env:APPDATA,'leigod')
@@ -501,11 +500,11 @@ function Run {
             return Issue 'pause' $before.title $before
         }
         if ($mode -eq 'exit') {return ExitClient}
-        return $worker::Run($exe,[int[]]@($clients.Keys),'check_paused','')
+        return $worker::Run($exe,[int[]]@($clients.Keys),'check_paused','',$app)
     }
     if ($before.state -notin 'not_accelerated','unknown') {return $before.state}
     if ($games.Count -ne 1) {return 'ambiguous_game'}
-    if ($timer.ElapsedMilliseconds -ge 22000) {return 'client_starting'}
+    if ($timer.ElapsedMilliseconds -ge 26000) {return 'client_starting'}
     $path = 'gameDetail/' + @($games.Keys)[0]
     if ($mode -eq 'open') {return Issue 'open' $path}
     $result = Issue 'start' ($path + '&auto_speed=1')
