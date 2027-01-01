@@ -216,7 +216,8 @@ class TestCollector(unittest.TestCase):
         self.assertIn("control", reply)
         self.assertNotIn("shutdown", reply)
         self.post("/v1/status", dict(controlId=request["id"], result="shutdown_requested", detail=""))
-        self.assertEqual(self.post(path, dict(request, id=secrets.token_hex(32)))["status"], "busy")
+        self.assertEqual(self.post(path, request)["status"], "shutdown_requested")
+        self.assertEqual(self.post(path, dict(request, id=secrets.token_hex(32)))["status"], "queued")
 
     def power_setup(self):
         import hashlib

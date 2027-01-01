@@ -10,7 +10,9 @@ pub struct Job<'a> {
     adapter: Option<&'a str>,
 }
 
-fn parse<'a>(reply: &'a Value, nonce: &str, now: u64) -> Option<Job<'a>> {
+// The receiver expires queued jobs. This push's nonce ties the reply to a live
+// request without comparing the receiver's clock to the Windows clock.
+fn parse<'a>(reply: &'a Value, nonce: &str) -> Option<Job<'a>> {
     if reply["state"] != "bound" {
         return None;
     }
@@ -18,7 +20,7 @@ fn parse<'a>(reply: &'a Value, nonce: &str, now: u64) -> Option<Job<'a>> {
         if reply.get("control").is_some() {
             return None;
         }
-        let (id, adapter) = crate::shutdown::validate(legacy, nonce, now)?;
+        let (id, adapter) = crate::shutdown::validate(legacy, nonce)?;
         return Some(Job {
             id,
             action: "shutdown",
@@ -28,13 +30,11 @@ fn parse<'a>(reply: &'a Value, nonce: &str, now: u64) -> Option<Job<'a>> {
     }
     let job = reply.get("control")?.as_object()?;
     let id = job.get("id")?.as_str()?;
-    let expires = job.get("expires")?.as_u64()?;
     if job.len() != 5
+        || !job.get("expires")?.is_u64()
         || !crate::shutdown::hex64(id)
         || !crate::shutdown::hex64(nonce)
         || job.get("nonce")?.as_str()? != nonce
-        || expires <= now
-        || expires - now > 15
     {
         return None;
     }
@@ -61,8 +61,8 @@ fn parse<'a>(reply: &'a Value, nonce: &str, now: u64) -> Option<Job<'a>> {
 pub struct Delivered(VecDeque<String>);
 
 impl Delivered {
-    pub fn accept<'a>(&mut self, reply: &'a Value, nonce: &str, now: u64) -> Option<Job<'a>> {
-        let job = parse(reply, nonce, now)?;
+    pub fn accept<'a>(&mut self, reply: &'a Value, nonce: &str) -> Option<Job<'a>> {
+        let job = parse(reply, nonce)?;
         if self.0.iter().any(|id| id == job.id) {
             return None;
         }
@@ -176,7 +176,7 @@ mod tests {
             ("library", 0),
         ] {
             let data = reply(action, app_id);
-            assert_eq!(parse(&data, &nonce, 100).unwrap().action, action);
+            assert_eq!(parse(&data, &nonce).unwrap().action, action);
         }
         for (action, app_id) in [
             ("launch", 0),
@@ -191,32 +191,30 @@ mod tests {
             ("launch", 10_000_000),
             ("launch", u32::MAX as u64 + 1),
         ] {
-            assert!(parse(&reply(action, app_id), &nonce, 100).is_none());
+            assert!(parse(&reply(action, app_id), &nonce).is_none());
         }
     }
 
     #[test]
-    fn fails_closed_on_conflict_replay_stale_or_unbound() {
+    fn rejects_conflict_replay_or_unbound() {
         let nonce = "a".repeat(64);
         let mut seen = Delivered::default();
         let mut data = reply("shutdown", 0);
-        assert!(seen.accept(&data, &nonce, 99).is_none());
-        assert!(seen.accept(&data, &nonce, 115).is_none());
-        assert!(seen.accept(&data, &"c".repeat(64), 100).is_none());
+        assert!(seen.accept(&data, &"c".repeat(64)).is_none());
         data["state"] = json!("unbound");
-        assert!(seen.accept(&data, &nonce, 100).is_none());
+        assert!(seen.accept(&data, &nonce).is_none());
         data["state"] = json!("bound");
-        assert!(seen.accept(&data, &nonce, 100).is_some());
+        assert!(seen.accept(&data, &nonce).is_some());
         data["control"]["nonce"] = json!("d".repeat(64));
-        assert!(seen.accept(&data, &"d".repeat(64), 100).is_none());
+        assert!(seen.accept(&data, &"d".repeat(64)).is_none());
         data["control"]["args"] = json!("/f");
-        assert!(parse(&data, &"d".repeat(64), 100).is_none());
+        assert!(parse(&data, &"d".repeat(64)).is_none());
         let mut both = reply("library", 0);
         both["shutdown"] =
             json!({"id":"e".repeat(64),"adapter":"f".repeat(64),"nonce":nonce,"expires":115});
-        assert!(parse(&both, &nonce, 100).is_none());
+        assert!(parse(&both, &nonce).is_none());
         both.as_object_mut().unwrap().remove("control");
-        let job = parse(&both, &nonce, 100).unwrap();
+        let job = parse(&both, &nonce).unwrap();
         assert_eq!(
             job.receipt("declined", ""),
             json!({"shutdownId":"e".repeat(64),"result":"declined"})
@@ -226,7 +224,7 @@ mod tests {
     #[test]
     fn detail_is_bounded_after_encoding() {
         let data = reply("library", 0);
-        let job = parse(&data, &"a".repeat(64), 100).unwrap();
+        let job = parse(&data, &"a".repeat(64)).unwrap();
         for invalid in [
             "",
             "unknown",

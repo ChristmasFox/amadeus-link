@@ -7,18 +7,16 @@ pub(crate) fn hex64(s: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
-pub fn validate<'a>(data: &'a Value, nonce: &str, now: u64) -> Option<(&'a str, &'a str)> {
+pub fn validate<'a>(data: &'a Value, nonce: &str) -> Option<(&'a str, &'a str)> {
     let job = data.as_object()?;
     let id = job.get("id")?.as_str()?;
     let adapter = job.get("adapter")?.as_str()?;
-    let expires = job.get("expires")?.as_u64()?;
     (job.len() == 4
+        && job.get("expires")?.is_u64()
         && hex64(id)
         && hex64(adapter)
         && hex64(nonce)
-        && job.get("nonce")?.as_str()? == nonce
-        && expires > now
-        && expires - now <= 16)
+        && job.get("nonce")?.as_str()? == nonce)
         .then_some((id, adapter))
 }
 
@@ -110,14 +108,12 @@ mod tests {
     }
 
     #[test]
-    fn only_fresh_matching_reply() {
+    fn only_matching_reply() {
         let nonce = "a".repeat(64);
         let mut job = serde_json::json!({"id":"b".repeat(64),"nonce":nonce,"adapter":"c".repeat(64),"expires":115});
-        assert!(validate(&job, &nonce, 100).is_some());
-        assert!(validate(&job, &nonce, 115).is_none());
-        assert!(validate(&job, &nonce, 90).is_none());
-        assert!(validate(&job, &"e".repeat(64), 100).is_none());
+        assert!(validate(&job, &nonce).is_some());
+        assert!(validate(&job, &"e".repeat(64)).is_none());
         job["args"] = serde_json::json!(["/f"]);
-        assert!(validate(&job, &nonce, 100).is_none());
+        assert!(validate(&job, &nonce).is_none());
     }
 }

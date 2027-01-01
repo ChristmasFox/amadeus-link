@@ -220,6 +220,17 @@ fn background(dir: &Path, path: &Path) -> Result<()> {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis() as u64;
+                if let (Ok(job), Some(nonce)) = (&upload, nonce.as_deref())
+                    && let Some(task) = delivered.accept(job, nonce)
+                {
+                    let (result, detail) =
+                        if matches!(disabled.try_exists(), Ok(false)) && wait(dir, 0) {
+                            task.execute()
+                        } else {
+                            ("declined".to_owned(), String::new())
+                        };
+                    let _ = api.call("status", task.receipt(&result, &detail));
+                }
                 let fps_label = match fps.status {
                     "ok" => "正常",
                     "idle" => "未检测到游戏",
@@ -276,25 +287,8 @@ fn background(dir: &Path, path: &Path) -> Result<()> {
                     });
                     let _ = fs::write(dir.join("link-current"), snapshot.to_string());
                 }
-                let Ok(job) = upload else {
+                if upload.is_err() {
                     break;
-                };
-                if let Some(nonce) = nonce {
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs();
-                    if let Some(task) = delivered.accept(&job, &nonce, now) {
-                        let (result, detail) = if sent.elapsed() < Duration::from_secs(12)
-                            && matches!(disabled.try_exists(), Ok(false))
-                            && wait(dir, 0)
-                        {
-                            task.execute()
-                        } else {
-                            ("declined".to_owned(), String::new())
-                        };
-                        let _ = api.call("status", task.receipt(&result, &detail));
-                    }
                 }
                 let summary = format!(
                     "帧率　{fps_label}　　更新　{update_label}\r\nCPU 温度　{cpu_label}　　GPU 温度　{gpu}"

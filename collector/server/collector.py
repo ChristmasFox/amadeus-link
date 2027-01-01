@@ -182,8 +182,7 @@ def shutdown_request(db, policy, body, now):
                        (device, policy["person"], now-15, now)).fetchone()
     if not ready:
         return reply("no_shutdown")
-    if control_busy(db, device, now) or db.execute(
-            "SELECT 1 FROM shutdown_jobs WHERE expires>?", (now-75,)).fetchone():
+    if control_busy(db, device, now):
         return reply("busy")
     db.execute("INSERT INTO shutdown_jobs VALUES(?,?,?,?)", (uid, device, now+15, "queued"))
     return reply("queued")
@@ -247,8 +246,7 @@ def control_request(db, row, body, now):
         return {"status": "unavailable"}
     if not supports_action(db, device, action):
         return {"status": "upgrade_required"}
-    if control_busy(db, device, now) or db.execute(
-            "SELECT 1 FROM shutdown_jobs WHERE device=? AND expires>?", (device, now-75)).fetchone():
+    if control_busy(db, device, now):
         return {"status": "busy"}
     # Keep a short-lived opaque ID tombstone even across unbind + rebind.
     db.execute("INSERT INTO control_ids VALUES(?,?)", (uid, now+86400))
@@ -264,9 +262,12 @@ def supports_action(db, device, action):
 
 
 def control_busy(db, device, now):
+    # Only outstanding deliveries and receipts occupy the device.
     return db.execute("""SELECT 1 FROM control_jobs WHERE device=? AND (
-                (state='queued' AND expires>?) OR (state='delivered' AND expires>=?)
-                OR (action='shutdown' AND expires>?))""", (device, now, now-60, now-75)).fetchone()
+                (state='queued' AND expires>?) OR (state='delivered' AND expires>=?))
+            UNION ALL SELECT 1 FROM shutdown_jobs WHERE device=? AND (
+                (state='queued' AND expires>?) OR (state='delivered' AND expires>=?)) LIMIT 1""",
+            (device, now, now-60, device, now, now-10)).fetchone()
 
 
 def control_push(db, device, nonce, now, result):

@@ -103,7 +103,7 @@ fn rust_to_python_with_disposable_http_listeners() {
                 let response = client
                     .push(&metrics, true, diagnostic, Some(&nonce))
                     .unwrap();
-                let task = delivered.accept(&response, &nonce, now).unwrap();
+                let task = delivered.accept(&response, &nonce).unwrap();
                 assert_eq!(
                     client
                         .call("status", task.receipt(&status, &detail))
