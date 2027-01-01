@@ -3,6 +3,7 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tempfile
 import urllib.request
@@ -24,7 +25,12 @@ allowed={'Amadeus Link.exe','AmadeusCollector.exe','release.bin'}
 assert sys.argv[3] in allowed
 target=dest/sys.argv[3]
 assert all(p.name in allowed and p.is_file() and not p.is_symlink() for p in dest.iterdir())
-data=sys.stdin.buffer.read(10485761)
+if target.name == 'AmadeusCollector.exe':
+    # Copy only the primary installer already verified through HTTPS.
+    with (dest / 'Amadeus Link.exe').open('rb') as source:
+        data=source.read(10485761)
+else:
+    data=sys.stdin.buffer.read(10485761)
 assert len(data)<=10485760 and hashlib.sha256(data).hexdigest()==sys.argv[2]
 with tempfile.NamedTemporaryFile(dir=root,delete=False) as f:
     temp=pathlib.Path(f.name)
@@ -47,8 +53,19 @@ def validate_manifest(manifest, version, installer):
         raise ValueError("Signed update metadata does not match the installer")
 
 
+def publish_files(channel, data, manifest):
+    for name, body in [(NAME, data), (LEGACY_NAME, data), ("release.bin", manifest)]:
+        digest = hashlib.sha256(body).hexdigest()
+        command = shlex.join(["sudo", "-n", "python3", "-I", "-c", REMOTE, channel, digest, name])
+        subprocess.run(["ssh", "amadeus-gateway", command], input=b"" if name == LEGACY_NAME else body, check=True)
+        url = f"https://share.nyannyan.top/share/collector-{channel}/{quote(name)}"
+        with urllib.request.urlopen(url, timeout=45) as response:
+            if response.geturl() != url or response.read(len(body)+1) != body:
+                raise SystemExit(f"Download did not match: {name}")
+        print("Verified", name, digest, flush=True)
+
+
 def main():
-    import shlex
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("installer", type=Path)
     parser.add_argument("--channel-file", type=Path, required=True)
@@ -104,17 +121,12 @@ def main():
             stage = Path(tmp)
             (stage / NAME).write_bytes(data)
             (stage / "release.bin").write_bytes(manifest)
-            subprocess.run(["cargo", "test", "--locked", "--bin", "amadeus-collector",
-                            "update::tests::published_file", "--", "--exact"], cwd=root,
-                           env=dict(os.environ, AMADEUS_VERIFY_RELEASE=tmp), check=True)
-        for name, body in [(NAME, data), (LEGACY_NAME, data), ("release.bin", manifest)]:
-            command = shlex.join(["sudo", "-n", "python3", "-I", "-c", REMOTE, channel,
-                                  hashlib.sha256(body).hexdigest(), name])
-            subprocess.run(["ssh", "amadeus-gateway", command], input=body, check=True)
-            url = f"https://share.nyannyan.top/share/collector-{channel}/{quote(name)}"
-            with urllib.request.urlopen(url, timeout=45) as response:
-                if response.geturl() != url or response.read(len(body)+1) != body:
-                    raise SystemExit("Download did not match")
+            result = subprocess.check_output(["cargo", "test", "--locked", "--bin", "amadeus-collector",
+                                              "update::tests::published_file", "--", "--exact", "--color=never"],
+                                             cwd=root, env=dict(os.environ, AMADEUS_VERIFY_RELEASE=tmp))
+            if b"test update::tests::published_file ... ok" not in result.splitlines():
+                parser.error("The client did not verify the signed release")
+        publish_files(channel, data, manifest)
         print(f"https://share.nyannyan.top/share/collector-{channel}/{quote(NAME)}")
 
 
