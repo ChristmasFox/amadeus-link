@@ -66,7 +66,7 @@ fn report(mode: &str, code: &str) -> (String, String) {
         "accelerated" => "已确认本次雷神会话正在加速，时长可能持续消耗",
         "other_game" => "当前正在加速其他游戏",
         "not_accelerated" => "未在加速，计时状态需单独核实",
-        "paused" if mode == "pause" => "雷神界面已恢复开启时长，日志确认停止加速",
+        "paused" if mode == "pause" => "雷神计时已暂停，已确认停止加速",
         "already_paused" if mode == "pause" => "雷神时长已经暂停",
         "pause_required" => "未确认时长暂停，保留雷神客户端",
         "booster_exited" if mode == "exit" => "已确认时长暂停且雷神已退出",

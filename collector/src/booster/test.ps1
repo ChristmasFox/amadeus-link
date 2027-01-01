@@ -58,6 +58,36 @@ function FakeSend($op,$value) {
         return 'close_sent'
     }
     if ($op -eq 'pause') {
+        if ($script:native) {
+            $mainEvents = @(
+                'ipc handle pause-user-time with [{}]'
+                'ipc handle stop-acc with [{"reason":"timePause"}]'
+                'notify [accelerating-status-change] {"status":"normal","id":"7"}'
+            )
+            $wire = @(
+                '[socket]: send message {"method":100007,"param":{"game_id":7,"_reason":"timePause"},"id":42}'
+                '[socket]: receive {"method":100007,"code":200,"id":42,"data":{"game_id":7}}'
+            )
+            switch ($script:native) {
+                'manual' {$mainEvents[1]=$mainEvents[1].Replace('timePause','stop')}
+                'other' {$mainEvents[2]=$mainEvents[2].Replace('"7"','"8"')}
+                'restart' {$mainEvents+='ipc handle start-acc with []'}
+                'wrongId' {$wire[1]=$wire[1].Replace('42','43')}
+                'invalidId' {$wire[0]=$wire[0].Replace('42','"42"')}
+                'mismatchedTarget' {$wire[0]=$wire[0].Replace('":7','":8')}
+                'wrongGame' {$wire[1]=$wire[1].Replace('":7','":8')}
+                'failed' {$wire[1]=$wire[1].Replace('200','500')}
+                'wrongReason' {$wire[0]=$wire[0].Replace('timePause','stop')}
+                'newRoute' {$wire+='[socket]: receive {"method":100006,"code":200}'}
+                'noRequest' {$wire=@($wire[1])}
+                'noAck' {$wire=@($wire[0])}
+                'noDispatch' {return 'unconfirmed'}
+            }
+            foreach ($row in $mainEvents) {[IO.File]::AppendAllText($path,$header+$row+[char]10)}
+            if ($script:native -eq 'wrongPid') {$header=$header.Replace('[15]','[16]')}
+            foreach ($row in $wire) {[IO.File]::AppendAllText($socket,$header+$row+[char]10)}
+            return 'pause_sent'
+        }
         [IO.File]::AppendAllText($path,$header+"notify [accelerating-status-change] {""status"":""normal"",""id"":""7""}"+[char]10)
         return 'pause_verified'
     }
@@ -296,6 +326,18 @@ try {
     $mode = 'exit'
     if ((Run) -ne 'pause_required' -or $calls.Count) {throw 'exit while active'}
     $mode = 'pause'
+    foreach ($case in 'ok','manual','other','restart','wrongId','invalidId','mismatchedTarget','wrongGame','failed','wrongReason','wrongPid','noRequest','noAck','newRoute','noDispatch') {
+        $script:native = $case
+        $script:calls = @()
+        [IO.File]::WriteAllText($path,$running.Replace($old,$stamp)+[char]10)
+        $expected = if ($case -eq 'ok') {'paused'} else {'unconfirmed'}
+        $result = Run
+        if ($result -ne $expected -or ($calls -join ',') -cne 'pause/Example') {throw "native pause $case returned $result"}
+    }
+    $script:native = $null
+    $script:calls = @()
+    [IO.File]::Delete($socket)
+    [IO.File]::WriteAllText($path,$running.Replace($old,$stamp)+[char]10)
     if ((Run) -ne 'paused' -or ($calls -join ',') -cne 'pause/Example') {throw 'verified pause'}
     $script:calls = @()
     $app = 0

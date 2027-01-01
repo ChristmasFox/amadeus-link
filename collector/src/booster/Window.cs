@@ -171,10 +171,26 @@ public class CollectorLeiGod {
     static Rectangle bounds;
     static bool HasLabel(OcrResult data, string text, bool clock) {
         return data.Lines.Any(line=>{
+            if(clock) {
+                // OCR may merge the remaining balance and the button into one line.
+                var words=line.Words;
+                for(int i=0;i<words.Count;i++) {
+                    var first=words[i].BoundingRect;
+                    if(first.X<bounds.Width*.55 || first.Y>bounds.Height*.065)continue;
+                    string label="";
+                    for(int j=i;j<words.Count && label.Length<text.Length;j++) {
+                        var box=words[j].BoundingRect;
+                        if(box.Right>bounds.Width*.95 || box.Bottom>bounds.Height*.08)break;
+                        label+=Normalize(words[j].Text);
+                        if(label==text)return true;
+                    }
+                }
+                return false;
+            }
             if(Normalize(line.Text)!=text)return false;
             var p=Center(line);
             double x=(double)p.X/bounds.Width, y=(double)p.Y/bounds.Height;
-            return clock ? x>.55 && x<.95 && y<.065 : x>.2 && x<.45 && y>.3 && y<.78;
+            return x>.2 && x<.45 && y>.3 && y<.78;
         });
     }
     // The game-specific elapsed timer counts up. The account balance in the
@@ -296,10 +312,15 @@ public class CollectorLeiGod {
     }
     static bool Paused() {
         var data=Read();
-        return !dimmed && clockPoint.IsEmpty && HasLabel(data,"开启时长",true);
+        return !dimmed && clockPoint.IsEmpty && HasLabel(data,"开启时长",true) && !HasLabel(data,"暂停时长",true);
     }
     static string CheckedExit(bool close) {
-        if(!Paused())return dimmed ? "obstructed" : "pause_required";
+        // A native acknowledgement can arrive before the title bar repaints.
+        for(int i=0;!Paused();i++) {
+            if(dimmed)return "obstructed";
+            if(!clockPoint.IsEmpty || i==3)return "pause_required";
+            Thread.Sleep(350);
+        }
         Thread.Sleep(250);
         if(!Paused())return "unsafe_or_changed";
         CheckWindow();
@@ -315,12 +336,15 @@ public class CollectorLeiGod {
         var pos=(IntPtr)((first.Y<<16)|first.X);
         if(!PostMessage(win,512,IntPtr.Zero,pos) || !PostMessage(win,513,(IntPtr)1,pos) ||
            !PostMessage(win,514,IntPtr.Zero,pos))throw new InvalidOperationException();
-        Thread.Sleep(1350);
-        for(int i=0;i<4;i++) {
-            if(Paused())return "pause_verified";
-            Thread.Sleep(400);
-        }
-        return "unconfirmed";
+        // From here on the click has been delivered. Never toggle again.
+        try {
+            Thread.Sleep(1350);
+            for(int i=0;i<4;i++) {
+                if(Paused())return "pause_verified";
+                Thread.Sleep(400);
+            }
+        } catch(Exception) { /* The native receipt can still confirm this action. */ }
+        return "pause_sent";
     }
 
     // A read-only query can inspect an elevated client's identity and start time

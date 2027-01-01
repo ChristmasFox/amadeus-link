@@ -86,19 +86,36 @@ function SessionTime($key,$text,$born,$upper,$probe) {
 
 function ParseEvents($lines, $born, $games, $target, $probe=@{}, [datetime]$now=[datetime]::Now) {
     $state = 'unknown'
-    $title = $stamp = ''
+    $title = $stamp = $client = $game = $pauseClient = ''
+    $timePause = $false
     $upper = $now.ToString('yyyy-MM-dd HH:mm:ss.fff',[cultureinfo]::InvariantCulture)
     foreach ($line in $lines) {
-        if ($line -notmatch '^\[(\d+)\]\[([^\]]{1,48})\] \[\w+\] +(?:ipc handle (?:stop|start)-acc with .*|notify \[accelerating-status-change\] (.+))$') {continue}
-        $payload = $Matches[3]
+        if ($line -notmatch '^\[(\d+)\]\[([^\]]{1,48})\] \[\w+\] +(?:ipc handle ((?:stop|start)-acc) with (.*)|notify \[accelerating-status-change\] (.+))$') {continue}
+        $op = $Matches[3]
+        $argsJson = $Matches[4]
+        $payload = $Matches[5]
+        $key = $Matches[1]
         $time = SessionTime $Matches[1] $Matches[2] $born $upper $probe
         if (!$time -or $time -lt $stamp) {continue}
         $stamp = $time
         $state = 'needs_attention'
-        if (!$payload) {continue}
+        $client = $key
+        $game = ''
+        $timePause = $false
+        if (!$payload) {
+            $pauseClient = ''
+            if ($op -ceq 'stop-acc') {
+                try {$stop = $argsJson | ConvertFrom-Json -ErrorAction Stop} catch {continue}
+                if ($stop.reason -is [string] -and $stop.reason -ceq 'timePause') {$pauseClient = $key}
+            }
+            continue
+        }
+        $timePause = $pauseClient -ceq $key
+        $pauseClient = ''
         try {$item = $payload | ConvertFrom-Json} catch {continue}
+        $game = [string]$item.id
         if ($item.status -ceq 'normal') {$state='not_accelerated'; continue}
-        $id = [string]$item.id
+        $id = $game
         $name = $item.option.game_name
         if ($item.status -ceq 'running' -and $id -match '^[1-9][0-9]{0,9}$' -and
             [string]$item.option.game_id -ceq $id -and $name -is [string] -and $name -match '^[^\p{C}]{1,80}$') {
@@ -108,7 +125,25 @@ function ParseEvents($lines, $born, $games, $target, $probe=@{}, [datetime]$now=
             } else {$state = 'other_game'}
         }
     }
-    return @{state=$state; title=$title; stamp=$stamp}
+    return @{state=$state; title=$title; stamp=$stamp; client=$client; game=$game; timePause=$timePause}
+}
+
+# A stop acknowledgement alone does not prove billing was paused. Correlate
+# the client's request by process, request id and game within the new tail.
+function PauseRequest($lines,$index,$client,$stamp,$born,$reply) {
+    if (($reply.id -isnot [int] -and $reply.id -isnot [long]) -or $reply.id -le 0) {return $false}
+    for ($j=$index-1; $j -ge 0; $j--) {
+        if ($lines[$j] -notmatch '^\[(\d+)\]\[([^\]]{1,48})\] \[\w+\] +\[socket\]: send message (.+)$') {continue}
+        if ($Matches[1] -cne $client) {continue}
+        $payload = $Matches[3]
+        if (!(SessionTime $client $Matches[2] $born $stamp @{})) {return $false}
+        try {$request = $payload | ConvertFrom-Json -ErrorAction Stop} catch {return $false}
+        if ($request.method -notin 100006,100007) {continue}
+        return ($request.method -eq 100007 -and ($request.id -is [int] -or $request.id -is [long]) -and
+            $request.id -eq $reply.id -and $request.param._reason -is [string] -and
+            $request.param._reason -ceq 'timePause' -and [string]$request.param.game_id -ceq [string]$reply.data.game_id)
+    }
+    return $false
 }
 
 # Protocol records only. Never export a log line or infer success from a clock button.
@@ -121,6 +156,7 @@ function RouteEvidence($lines, $born, $games, $target, [datetime]$now, $probe=@{
         if ($lines[$i] -notmatch '^\[(\d+)\]\[([^\]]{1,48})\] \[\w+\] +\[socket\]: receive (.+)$') {continue}
         $payload = $Matches[3]
         if ($payload -ceq "heartbeat") {continue}
+        $client = $Matches[1]
         $stamp = SessionTime $Matches[1] $Matches[2] $born $upper $probe
         if (!$stamp) {
             if ($probe.reason -in 'future','invalid') {return}
@@ -137,7 +173,8 @@ function RouteEvidence($lines, $born, $games, $target, [datetime]$now, $probe=@{
         if ($record.method -eq 100007) {
             $id = [string]$record.data.game_id
             if ($id -ne '-1' -and ($id -notmatch '^[1-9][0-9]*$' -or ($target -and !$games.ContainsKey($id)))) {return $pending}
-            return @{state='not_accelerated'; stamp=$stamp}
+            $paused = $mode -eq 'pause' -and (PauseRequest $lines $i $client $stamp $born $record)
+            return @{state='not_accelerated'; stamp=$stamp; client=$client; game=$id; timePause=$paused}
         }
         if ($stamp -lt $cutoff) {$probe.reason='expired'; return}
         # Notification 7 is a live route sample, 1 is the acceleration result.
@@ -363,12 +400,14 @@ function LoadWindow {
 
 # Take one snapshot, perform one operation, then only observe. A dispatched
 # navigation alone never confirms that time is being consumed for the game.
-function Issue($action,$value) {
+function Issue($action,$value,$target) {
     $original = $clients
     $openingHome = $action -eq 'open' -and $value -ceq 'home'
     $mark = Mark
     $result = $worker::Run($exe,[int[]]@($clients.Keys),$action,$value)
-    if ($result -notin 'sent','pause_verified') {return $result}
+    if ($action -eq 'pause') {
+        if ($result -notin 'pause_sent','pause_verified') {return $result}
+    } elseif ($result -ne 'sent') {return $result}
     do {
         $clients = Clients
         if ($original.Count) {
@@ -385,7 +424,15 @@ function Issue($action,$value) {
         } else {
             $after = Current $mark
             if ($action -eq 'start' -and $after.state -in 'accelerated','other_game') {return $after.state}
-            if ($action -eq 'pause' -and $after.state -eq 'not_accelerated') {return 'paused'}
+            if ($action -eq 'pause' -and $after.state -eq 'not_accelerated') {
+                if ($after.client -cne $target.client -or $after.game -cne $target.game) {return 'unconfirmed'}
+                if ($result -eq 'pause_verified') {return 'paused'}
+                if ($after.timePause) {
+                    $ack = Evidence 'socket' $mark (SessionStarts $mark)
+                    if ($ack.timePause -and $ack.client -ceq $target.client -and $ack.game -ceq $target.game -and
+                        $ack.stamp -ge $after.stamp) {return 'paused'}
+                }
+            }
         }
         Start-Sleep -Milliseconds 350
     } while ($timer.ElapsedMilliseconds -lt 28000)
@@ -451,7 +498,7 @@ function Run {
         if ($before.state -in 'other_game','needs_attention') {return $before.state}
         if ($before.state -eq 'accelerated') {
             if ($mode -eq 'exit') {return 'pause_required'}
-            return Issue 'pause' $before.title
+            return Issue 'pause' $before.title $before
         }
         if ($mode -eq 'exit') {return ExitClient}
         return $worker::Run($exe,[int[]]@($clients.Keys),'check_paused','')
