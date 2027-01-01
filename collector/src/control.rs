@@ -175,6 +175,7 @@ mod tests {
             ("boost_status", 0),
             ("shutdown", 0),
             ("library", 0),
+            ("library", 578080),
         ] {
             let data = reply(action, app_id);
             assert_eq!(parse(&data, &nonce).unwrap().action, action);
@@ -187,7 +188,6 @@ mod tests {
             ("boost_exit", 10_000_000),
             ("steam_status", 1),
             ("shutdown", 1),
-            ("steam_status", 1),
             ("exec", 0),
             ("launch", 10_000_000),
             ("launch", u32::MAX as u64 + 1),

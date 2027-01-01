@@ -101,7 +101,8 @@ class TestCollector(unittest.TestCase):
                         dict(detail="x"*3001), dict(detail={}), dict(result="a"*41)):
             self.post("/v1/status", dict(ack, **changes), 400)
         self.post("/v1/status", ack)
-        self.post("/v1/status", ack, 409)
+        self.post("/v1/status", ack)
+        self.post("/v1/status", dict(ack, result="received", detail=""), 409)
         receipt = dict(self.cmd, op="receipt")
         self.assertEqual(self.post(self.control, receipt), dict(status=ack["result"], detail=ack["detail"]))
         self.assertEqual(self.post(self.control, dict(receipt, **self.other)), dict(status="unknown"))
@@ -188,7 +189,7 @@ class TestCollector(unittest.TestCase):
         self.assertIn("control", self.post("/v1/push", self.sample))
         self.now += 76
         self.post("/v1/status", dict(controlId=cmd["id"], result="ok", detail=""), 409)
-        self.assertEqual(self.post(self.control, cmd)["status"], "unknown")
+        self.assertEqual(self.post(self.control, cmd)["status"], "delivery_unconfirmed")
         self.now += 310
         self.store.run(None, {})
         self.assertEqual(self.post(self.control, cmd)["status"], "rejected")

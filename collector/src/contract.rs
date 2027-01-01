@@ -22,6 +22,11 @@ impl Fixture {
         pipes.1.read_until(b'\n', &mut response)?;
         Ok(response)
     }
+    fn poll(&self, nonce: &str) -> Value {
+        let payload = json!({"collectorVersion": env!("AMADEUS_VERSION"), "controlNonce": nonce});
+        let bytes = self.post("push", payload.to_string().as_bytes()).unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
     fn group(&self, name: &str, data: Value) -> Value {
         let response = self
             .request(
@@ -76,9 +81,8 @@ fn rust_to_python_with_disposable_http_listeners() {
             metrics.remove("present_fps");
         }
         let nonce = "a".repeat(64);
-        client
-            .push(&metrics, true, diagnostic, Some(&nonce))
-            .unwrap();
+        client.push(&metrics, true, diagnostic).unwrap();
+        assert_eq!(client.poll(&nonce)["state"], "bound");
         if diagnostic.status == "ok" {
             // Exercise the real client/server protocol with a synthetic reply only.
             let mut delivered = crate::control::Delivered::default();
@@ -100,9 +104,7 @@ fn rust_to_python_with_disposable_http_listeners() {
                     json!({"op":"submit","action":action,"appId":0,"id":id.repeat(64)});
                 assert_eq!(client.group("control", request.clone())["status"], "queued");
                 let nonce = format!("{now:064x}");
-                let response = client
-                    .push(&metrics, true, diagnostic, Some(&nonce))
-                    .unwrap();
+                let response = client.poll(&nonce);
                 let task = delivered.accept(&response, &nonce).unwrap();
                 assert_eq!(
                     client
@@ -116,13 +118,7 @@ fn rust_to_python_with_disposable_http_listeners() {
                     json!({"status":status,"detail":detail})
                 );
             }
-            assert!(
-                client
-                    .push(&metrics, true, diagnostic, Some(&nonce))
-                    .unwrap()
-                    .get("control")
-                    .is_none()
-            );
+            assert!(client.poll(&nonce).get("control").is_none());
         }
         let sample = client.group("query", json!({}));
         assert_eq!(sample["collectorVersion"], env!("AMADEUS_VERSION"));
